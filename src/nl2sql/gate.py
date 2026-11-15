@@ -254,6 +254,8 @@ def _check_reference(node: exp.Table) -> str:
     if not isinstance(node.this, exp.Identifier):
         raise GateRejected(f"table-valued function {node.this.sql()[:40]} is not allowed")
     name = node.name.lower()
+    if any(ch in name for ch in '`"\x00'):
+        raise GateRejected("table names may not contain backticks, quotes or NUL")
     qualifier = (node.db or node.catalog or "").lower()
     if _is_system(qualifier) or _is_system(name):
         dotted = f"{qualifier}.{name}" if qualifier else name

@@ -507,3 +507,9 @@ def test_natural_and_using_joins_are_rejected(sql: str) -> None:
 def test_the_decision_carries_the_cte_names() -> None:
     sql = "with paid as (select * from orders), big as (select * from paid) select * from big"
     assert check(sql, SHOP).cte_names == frozenset({"paid", "big"})
+
+
+def test_table_names_with_backticks_or_quotes_are_rejected() -> None:
+    # Slice 2.8 review: a backtick in a table name could inject into the executor's own SQL.
+    assert "backticks" in rejected("create table `a``b` (x int)", "mysql")
+    assert "backticks" in rejected('create table "a""b" (x int)')

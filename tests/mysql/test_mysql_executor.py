@@ -7,6 +7,7 @@ import pytest
 from nl2sql.executor import mysql_exec
 from nl2sql.executor.mysql_exec import MySQLRefused, dry_run_mysql, run_read_mysql
 from nl2sql.executor.tiers import Tier
+from nl2sql.mysql_setup import connect
 
 from .conftest import ENV, Connect
 
@@ -149,3 +150,68 @@ def test_triggers_are_seen_even_though_the_read_account_cannot_see_them(
         )
         assert cur.fetchone()[0] == 0  # hidden from the tier account (measured)
     assert "products_price_audit" in mysql_exec._schema(env, db).triggers
+
+
+def admin_run(env: dict[str, str], db: str, *statements: str) -> None:
+    con = connect("admin", env, db)
+    try:
+        with con.cursor() as cur:
+            for sql in statements:
+                cur.execute(sql)
+        con.commit()
+    finally:
+        con.close()
+
+
+def test_an_on_update_cascade_is_shown(env: dict[str, str], mysql_db: Build) -> None:
+    # Slice 2.8 review: cascades follow the update rule as well as the delete rule.
+    db = mysql_db("shop")
+    admin_run(
+        env,
+        db,
+        "create table regions (code varchar(4) primary key)",
+        "create table depots (id int primary key, region varchar(4), foreign key (region) "
+        "references regions (code) on update cascade)",
+        "insert into regions values ('N'), ('S')",
+        "insert into depots values (1, 'N'), (2, 'S')",
+    )
+    preview = dry_run_mysql(env, db, "update regions set code = 'NO' where code = 'N'")
+    assert sorted({c.table for c in preview.changes}) == ["depots", "regions"]
+    assert "depots" in preview.cascade_tables
+
+
+def test_a_write_to_a_table_that_cannot_be_rolled_back_is_refused(
+    env: dict[str, str], as_tier: Connect, mysql_db: Build
+) -> None:
+    # Slice 2.8 review: MyISAM ignores ROLLBACK, so a dry run would keep its change.
+    db = mysql_db("shop")
+    admin_run(
+        env,
+        db,
+        "create table notes (id int primary key, body varchar(20)) engine = MyISAM",
+        "insert into notes values (1, 'a')",
+    )
+    with pytest.raises(MySQLRefused, match="not InnoDB"):
+        dry_run_mysql(env, db, "update notes set body = 'b' where id = 1")
+    assert count(as_tier, db, "select body from notes where id = 1") == "a"
+
+
+def test_a_trigger_fired_by_an_approved_trigger_needs_approval_too(
+    env: dict[str, str], mysql_db: Build
+) -> None:
+    # Slice 2.8 review: approval follows trigger targets transitively.
+    db = mysql_db("shop")
+    admin_run(
+        env,
+        db,
+        "create table audit_copy (id int auto_increment primary key, note varchar(40))",
+        "create trigger audit_log_copy after insert on audit_log for each row "
+        "insert into audit_copy (note) values ('copied')",
+    )
+    sql = "update products set price = 13 where id = 1"
+    with pytest.raises(MySQLRefused, match="audit_log_copy"):
+        dry_run_mysql(env, db, sql, approved_triggers=frozenset({"products_price_audit"}))
+    preview = dry_run_mysql(
+        env, db, sql, approved_triggers=frozenset({"products_price_audit", "audit_log_copy"})
+    )
+    assert sorted(c.table for c in preview.changes) == ["audit_copy", "audit_log", "products"]

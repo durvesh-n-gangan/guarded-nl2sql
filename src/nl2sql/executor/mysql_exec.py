@@ -62,6 +62,10 @@ class MySQLDryRun:
     writable: frozenset[str]
 
 
+def _bq(name: str) -> str:
+    return "`" + name.replace("`", "``") + "`"
+
+
 def connect_tier(
     account: str, env: dict[str, str], database: str
 ) -> pymysql.connections.Connection:
@@ -73,6 +77,7 @@ class _Schema:
     gate: gate.Schema
     fks: tuple[tuple[str, str, str], ...]  # (child, parent, delete rule)
     triggers: dict[str, tuple[str, str]]  # name -> (table, action statement)
+    non_transactional: frozenset[str] = frozenset()  # e.g. MyISAM: cannot be rolled back
 
 
 def _schema(env: dict[str, str], database: str) -> _Schema:
@@ -101,7 +106,9 @@ def _schema(env: dict[str, str], database: str) -> _Schema:
                 else:
                     indexes[index] = table
             cur.execute(
-                "select lower(table_name), lower(referenced_table_name), delete_rule "
+                "select lower(table_name), lower(referenced_table_name), "
+                "case when delete_rule in ('CASCADE', 'SET NULL') "
+                "or update_rule in ('CASCADE', 'SET NULL') then 'CASCADE' else 'NO ACTION' end "
                 "from information_schema.referential_constraints where constraint_schema = %s",
                 (database,),
             )
@@ -112,6 +119,12 @@ def _schema(env: dict[str, str], database: str) -> _Schema:
                 (database,),
             )
             triggers = {n: (t, str(s)) for n, t, s in cur.fetchall()}
+            cur.execute(
+                "select lower(table_name) from information_schema.tables where table_schema = %s "
+                "and table_type = 'BASE TABLE' and engine <> 'InnoDB'",
+                (database,),
+            )
+            non_transactional = frozenset(r[0] for r in cur.fetchall())
     finally:
         con.close()
     schema = gate.Schema(
@@ -119,7 +132,7 @@ def _schema(env: dict[str, str], database: str) -> _Schema:
         indexes=indexes,
         keys={t: tuple(c for _, c in sorted(cols)) for t, cols in keys.items()},
     )
-    return _Schema(gate=schema, fks=fks, triggers=triggers)
+    return _Schema(gate=schema, fks=fks, triggers=triggers, non_transactional=non_transactional)
 
 
 def _check(env: dict[str, str], database: str, sql: str) -> tuple[_Schema, gate.GateDecision]:
@@ -218,7 +231,7 @@ def _snapshot(
     out: dict[str, Counter[tuple[str, ...]]] = {}
     with con.cursor() as cur:
         for table in sorted(tables):
-            cur.execute(f"select * from `{table}`")  # noqa: S608 - names from information_schema
+            cur.execute(f"select * from {_bq(table)}")  # noqa: S608 - names from information_schema
             out[table] = Counter(tuple(repr(v) for v in row) for row in cur.fetchall())
     return out
 
@@ -264,28 +277,37 @@ def dry_run_mysql(
     cascade = _cascade_children(schema, decision.tables_written)
     reach = decision.tables_written | cascade
     approved = frozenset(t.lower() for t in approved_triggers)
-    trigger_targets: set[str] = set()
-    for name, (table, action) in sorted(schema.triggers.items()):
-        if table in reach:
-            if name not in approved:
-                raise MySQLRefused(
-                    f"the statement can fire trigger {name}, which runs with its owner's rights; "
-                    "approve it to continue"
-                )
-            trigger_targets.update(m.group(1).lower() for m in _TRIGGER_WRITE.finditer(action))
-    writable = reach | (frozenset(trigger_targets) & schema.gate.tables)
+    # Follow triggers transitively: a trigger's target may have triggers of its own.
+    writable = set(reach)
+    frontier = set(reach)
+    while frontier:
+        found: set[str] = set()
+        for name, (table, action) in sorted(schema.triggers.items()):
+            if table in frontier:
+                if name not in approved:
+                    raise MySQLRefused(
+                        f"the statement can fire trigger {name}, which runs with its owner's "
+                        "rights; approve it to continue"
+                    )
+                found.update(m.group(1).lower() for m in _TRIGGER_WRITE.finditer(action))
+        frontier = (found & schema.gate.tables) - writable
+        writable |= frontier
+    writable_set = frozenset(writable)
+    if writable_set & schema.non_transactional:
+        bad = ", ".join(sorted(writable_set & schema.non_transactional))
+        raise MySQLRefused(f"{bad} cannot be rolled back (not InnoDB); a dry run is not possible")
     columns: dict[str, tuple[int, ...]] = {}
     con = connect(_TIER_ACCOUNT[static], env, database)
     try:
         with con.cursor() as cur:
-            for table in writable:
-                cur.execute(f"select * from `{table}` limit 0")  # noqa: S608
+            for table in writable_set:
+                cur.execute(f"select * from {_bq(table)} limit 0")  # noqa: S608
                 names = [str(d[0]).lower() for d in cur.description or ()]
                 columns[table] = tuple(names.index(k) for k in schema.gate.keys.get(table, ()))
         con.begin()
-        before = _snapshot(con, writable)
+        before = _snapshot(con, writable_set)
         _run_with_deadline(env, con, decision.sql, timeout_s)
-        after = _snapshot(con, writable)
+        after = _snapshot(con, writable_set)
     finally:
         con.rollback()
         con.close()
@@ -298,5 +320,5 @@ def dry_run_mysql(
         tier=escalate(static, changed_rows=changed, table_rows=rows),
         changes=changes,
         cascade_tables=cascade,
-        writable=writable,
+        writable=writable_set,
     )

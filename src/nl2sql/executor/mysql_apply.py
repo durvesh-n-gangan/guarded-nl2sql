@@ -31,6 +31,7 @@ from nl2sql.executor.mysql_exec import (
     MySQLChange,
     MySQLDryRun,
     MySQLRefused,
+    _bq,
     _check,
     _diff,
     _run_with_deadline,
@@ -109,13 +110,14 @@ def preview_schema_mysql(env: dict[str, str], database: str, sql: str) -> MySQLS
     admin = connect("admin", env)
     try:
         with admin.cursor() as cur:
-            cur.execute(f"create database `{scratch}`")
+            cur.execute(f"create database {_bq(scratch)}")
             cur.execute("set session foreign_key_checks = 0")
             for table in sorted(schema.gate.tables):
-                cur.execute(f"create table `{scratch}`.`{table}` like `{database}`.`{table}`")
                 cur.execute(
-                    f"insert into `{scratch}`.`{table}` select * from `{database}`.`{table}`"  # noqa: S608
+                    f"create table {_bq(scratch)}.{_bq(table)} like {_bq(database)}.{_bq(table)}"
                 )
+                src, dst = f"{_bq(database)}.{_bq(table)}", f"{_bq(scratch)}.{_bq(table)}"
+                cur.execute(f"insert into {dst} select * from {src}")  # noqa: S608
                 counts[table] = int(cur.rowcount)
             admin.commit()
             before = _structure(cur, scratch)
@@ -130,7 +132,7 @@ def preview_schema_mysql(env: dict[str, str], database: str, sql: str) -> MySQLS
         admin.commit()
     finally:
         with contextlib.suppress(Exception), admin.cursor() as cur:
-            cur.execute(f"drop database if exists `{scratch}`")
+            cur.execute(f"drop database if exists {_bq(scratch)}")
         admin.close()
     changes = _changes(before, after)
     if decision.schema_action == "truncate":
@@ -165,7 +167,7 @@ def backup_mysql(env: dict[str, str], database: str, folder: Path) -> Path:
             subprocess.run(  # noqa: S603 - fixed program and arguments
                 [MYSQLDUMP, f"--defaults-extra-file={opt_name}", "--single-transaction",
                  "--set-gtid-purged=OFF", "--skip-lock-tables", "--triggers",
-                 "--no-tablespaces", database],
+                 "--no-tablespaces", "--", database],
                 stdout=out, stderr=subprocess.PIPE, check=True, timeout=120,
             )  # fmt: skip
     except subprocess.CalledProcessError as exc:
@@ -189,7 +191,7 @@ def _positions(
         out: dict[str, tuple[int, ...]] = {}
         with con.cursor() as cur:
             for table in tables:
-                cur.execute(f"select * from `{table}` limit 0")  # noqa: S608
+                cur.execute(f"select * from {_bq(table)} limit 0")  # noqa: S608
                 names = [str(d[0]).lower() for d in cur.description or ()]
                 out[table] = tuple(names.index(k) for k in keys.get(table, ()))
         return out
