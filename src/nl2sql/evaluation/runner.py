@@ -221,13 +221,20 @@ def main(argv: list[str] | None = None) -> int:  # pragma: no cover - thin CLI o
     parser.add_argument("--runs", type=int, default=1)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--temperature", type=float, default=0.0)
+    parser.add_argument(
+        "--think",
+        choices=("default", "on", "off"),
+        default="default",
+        help="reasoning mode for Qwen3-family models (default: the model's own default)",
+    )
     args = parser.parse_args(argv)
     if args.runs < 1:
         parser.error("--runs must be at least 1")
     repo = Path(__file__).resolve().parents[3]
     all_valid = True
-    with OllamaClient(model=args.model) as client:
-        info = client.model_info()
+    think = {"default": None, "on": True, "off": False}[args.think]
+    with OllamaClient(model=args.model, timeout_s=600.0, think=think) as client:
+        info = {**client.model_info(), "think": args.think}
         for index in range(args.runs):
             path = run_eval(
                 items_path=args.items,

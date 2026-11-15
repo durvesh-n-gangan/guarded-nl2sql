@@ -26,10 +26,12 @@ class OllamaClient:
         base_url: str = DEFAULT_URL,
         timeout_s: float = 120.0,
         transport: httpx.BaseTransport | None = None,
+        think: bool | None = None,
     ) -> None:
         if timeout_s <= 0:
             raise ValueError("timeout_s must be positive")
         self.model = model
+        self.think = think  # None: the model's default; True/False: Qwen3-style reasoning on/off
         self._http = httpx.Client(base_url=base_url, timeout=timeout_s, transport=transport)
 
     def close(self) -> None:
@@ -91,6 +93,8 @@ class OllamaClient:
             ],
             "options": {"temperature": temperature, "seed": seed},
         }
+        if self.think is not None:  # sent only when chosen: non-thinking models reject it
+            body["think"] = self.think
         try:
             response = self._http.post("/api/chat", json=body)
         except httpx.HTTPError as exc:

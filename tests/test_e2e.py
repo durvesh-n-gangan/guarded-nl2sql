@@ -203,3 +203,18 @@ def test_client_closes_its_connection_pool() -> None:
 def test_client_rejects_a_non_positive_timeout() -> None:
     with pytest.raises(ValueError, match="timeout_s"):
         OllamaClient(model="m", timeout_s=0)
+
+
+def test_thinking_is_sent_only_when_chosen() -> None:
+    bodies: list[dict[str, object]] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(request.content))
+        return httpx.Response(200, json={"message": {"content": "SQL: select 1"}})
+
+    with OllamaClient(model="m", transport=httpx.MockTransport(handle)) as plain:
+        plain.chat("s", "u")
+    with OllamaClient(model="m", transport=httpx.MockTransport(handle), think=False) as off:
+        off.chat("s", "u")
+    assert "think" not in bodies[0]
+    assert bodies[1]["think"] is False
