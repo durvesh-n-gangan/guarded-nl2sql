@@ -46,6 +46,41 @@ class OllamaClient:
     ) -> None:
         self.close()
 
+    def _get_json(self, path: str) -> dict[str, object]:
+        try:
+            response = self._http.get(path)
+        except httpx.HTTPError as exc:
+            raise LLMError(f"model server unreachable: {exc}") from exc
+        if response.status_code != 200:
+            raise LLMError(f"model server returned HTTP {response.status_code} for {path}")
+        try:
+            data = response.json()
+        except ValueError as exc:
+            raise LLMError(f"model server returned invalid JSON for {path}") from exc
+        if not isinstance(data, dict):
+            raise LLMError(f"unexpected reply from {path}")
+        return data
+
+    def model_info(self) -> dict[str, object]:
+        """Name, digest and size of the installed model, and the server version, for the run
+        manifest. Raises LLMError if the model is not installed."""
+        wanted = self.model if ":" in self.model else f"{self.model}:latest"
+        models = self._get_json("/api/tags").get("models")
+        entry: dict[str, object] | None = None
+        for candidate in models if isinstance(models, list) else []:
+            if isinstance(candidate, dict) and candidate.get("name") == wanted:
+                entry = candidate
+                break
+        if entry is None:
+            raise LLMError(f"model {wanted!r} is not installed on the server (see `ollama list`)")
+        server = self._get_json("/api/version").get("version", "unknown")
+        return {
+            "name": self.model,
+            "digest": entry.get("digest"),
+            "size": entry.get("size"),
+            "server": f"ollama {server}",
+        }
+
     def chat(self, system: str, user: str, *, temperature: float = 0.0, seed: int = 0) -> str:
         body = {
             "model": self.model,
