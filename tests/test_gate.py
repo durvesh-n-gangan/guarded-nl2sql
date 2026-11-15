@@ -484,3 +484,26 @@ def test_every_gold_query_in_the_own_test_set_passes_the_gate() -> None:
 def test_exists_subqueries_pass() -> None:
     sql = "select name from customers c where not exists (select 1 from orders o where o.customer_id = c.id)"
     assert check(sql, SHOP).tables_read == frozenset({"customers", "orders"})
+
+
+def test_alter_table_drop_column_is_one_alter_not_a_nested_drop() -> None:
+    decision = check("alter table products drop column stock", SHOP)
+    assert (decision.kind, decision.schema_action) == ("schema", "alter_table")
+    assert decision.tables_written == frozenset({"products"})
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "select count(*) from customers a natural join (select 'Asha Rao' as name) b",
+        "select count(*) from customers natural left join orders",
+        "select count(*) from customers join orders using (id)",
+    ],
+)
+def test_natural_and_using_joins_are_rejected(sql: str) -> None:
+    assert "NATURAL JOIN" in rejected(sql)
+
+
+def test_the_decision_carries_the_cte_names() -> None:
+    sql = "with paid as (select * from orders), big as (select * from paid) select * from big"
+    assert check(sql, SHOP).cte_names == frozenset({"paid", "big"})

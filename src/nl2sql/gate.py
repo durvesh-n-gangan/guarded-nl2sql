@@ -125,6 +125,7 @@ class GateDecision:
     upsert: bool  # INSERT ... ON CONFLICT DO UPDATE / ON DUPLICATE KEY UPDATE
     schema_action: SchemaAction | None
     where_key_lookup: bool = False  # UPDATE/DELETE: WHERE is an exact full-primary-key match
+    cte_names: frozenset[str] = frozenset()  # for the engine authorizer (slice 2.2)
 
 
 def _function_name(node: exp.Func) -> str:
@@ -195,7 +196,8 @@ def _classify(root: exp.Expr) -> tuple[Kind, SchemaAction | None]:
 
 def _check_shape(root: exp.Expr, kind: Kind) -> None:
     for node in root.walk():
-        if node is not root and isinstance(node, _WRITE_NODES):
+        is_alter_action = isinstance(root, exp.Alter) and node in (root.args.get("actions") or [])
+        if node is not root and isinstance(node, _WRITE_NODES) and not is_alter_action:
             where = "inside a read" if kind == "read" else "inside another statement"
             raise GateRejected(f"a nested {type(node).__name__.upper()} {where} is not allowed")
         if isinstance(node, exp.Property):
@@ -206,6 +208,12 @@ def _check_shape(root: exp.Expr, kind: Kind) -> None:
             raise GateRejected("SELECT ... INTO is not allowed")
         if isinstance(node, exp.Select) and node.args.get("locks"):
             raise GateRejected("locking reads (FOR UPDATE / FOR SHARE) are not allowed")
+        if isinstance(node, exp.Join) and (
+            str(node.args.get("method") or "").upper() == "NATURAL" or node.args.get("using")
+        ):
+            # SQLite reports no read at all for these joins, so the engine cannot limit them
+            # (slice 2.2 review); write the join with ON instead.
+            raise GateRejected("NATURAL JOIN and JOIN ... USING are not allowed; use ON")
     if (
         isinstance(root, exp.Insert)
         and str(root.args.get("alternative") or "").upper() == "REPLACE"
@@ -412,4 +420,5 @@ def check(sql: str, schema: Schema, *, dialect: Dialect = "sqlite") -> GateDecis
         upsert=isinstance(conflict, exp.OnConflict) and bool(conflict.args.get("expressions")),
         schema_action=action,
         where_key_lookup=_key_lookup(root, tables_written, schema),
+        cte_names=frozenset(str(c.alias).lower() for c in root.find_all(exp.CTE)),
     )

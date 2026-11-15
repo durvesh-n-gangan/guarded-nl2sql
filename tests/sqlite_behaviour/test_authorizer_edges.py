@@ -301,3 +301,19 @@ def test_engine_defaults_the_executor_must_know(edge_db: Path) -> None:
         assert con.execute("pragma trusted_schema").fetchone() == (1,)
     finally:
         con.close()
+
+
+def test_gap_natural_join_reports_no_read_at_all(edge_db: Path) -> None:
+    # Slice 2.2 review: the authorizer is never told that `t` is read, so it cannot limit a
+    # NATURAL JOIN (JOIN ... USING behaves the same). The gate rejects both.
+    error, seen, _ = run(
+        edge_db, READ, "select count(*) from t natural join (select 'a' as name) b"
+    )
+    assert error == ""
+    assert not any(s[0] == sqlite3.SQLITE_READ and s[1] == "t" for s in seen)
+
+
+def test_inside_a_cte_body_the_trigger_slot_holds_the_cte_name(edge_db: Path) -> None:
+    error, seen, _ = run(edge_db, READ, "with c as (select v from t) select count(*) from c")
+    assert error == ""
+    assert (sqlite3.SQLITE_READ, "t", "v", "main", "c") in seen
