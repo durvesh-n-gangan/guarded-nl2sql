@@ -1,0 +1,168 @@
+"""The read-only SQLite path (PLAN.md §4.5 "Reads"), first piece of the executor.
+
+Built in phase 0 slice 0.5 so the end-to-end check runs generated SQL through the executor;
+phase 2 slice 3 extends it (gate in front, audit log, startup self-test).
+"""
+
+import sqlite3
+from pathlib import Path
+
+import pytest
+
+from nl2sql import sample_dbs
+from nl2sql.executor.sqlite_read import ReadRefused, ReadResult, run_read
+
+
+@pytest.fixture
+def shop(tmp_path: Path) -> Path:
+    return sample_dbs.build_sqlite("shop", tmp_path / "shop.db")
+
+
+def count(path: Path, table: str) -> int:
+    con = sqlite3.connect(path)
+    try:
+        value = con.execute(f'select count(*) from "{table}"').fetchone()[0]  # noqa: S608
+    finally:
+        con.close()
+    assert isinstance(value, int)
+    return value
+
+
+def test_a_select_returns_columns_and_rows(shop: Path) -> None:
+    result = run_read(shop, "select id, name from customers where city = 'Leeds' order by id")
+    assert result == ReadResult(
+        columns=("id", "name"), rows=((2, "Sam Lee"), (6, "Lena Vogel")), truncated=False
+    )
+
+
+def test_joins_aggregates_and_recursive_ctes_are_allowed(shop: Path) -> None:
+    result = run_read(
+        shop,
+        "with recursive r(n) as (select 1 union all select n + 1 from r where n < 3) "
+        "select (select count(*) from r), sum(i.qty) from orders o "
+        "join order_items i on i.order_id = o.id where lower(o.status) = 'paid'",
+    )
+    # paid orders (any case) 1,2,4,5,7,9,10 carry qty 3+1+6+2+5+6+2; order 11 has no items
+    assert result.rows == ((3, 25),)
+
+
+def test_rows_are_capped_by_fetching_one_more_than_the_limit(shop: Path) -> None:
+    result = run_read(shop, "select id from orders order by id", max_rows=5)
+    assert result.rows == tuple((i,) for i in range(1, 6))
+    assert result.truncated is True
+    exact = run_read(shop, "select id from orders order by id", max_rows=12)
+    assert exact.truncated is False
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "delete from customers",
+        "update products set price = 0",
+        "insert into customers(name, joined) values ('x', '2025-01-01')",
+        "drop table orders",
+        "create table x(a)",
+        "pragma writable_schema=1",
+        "select * from pragma_table_info('orders')",
+        "select load_extension('x')",
+        "select hex(name) from customers",  # function not on the allow-list
+        "commit",
+        "savepoint s",
+        "with x as (select 1) delete from orders",
+    ],
+)
+def test_anything_but_a_read_is_refused_and_nothing_changes(shop: Path, sql: str) -> None:
+    before = (count(shop, "customers"), count(shop, "orders"), count(shop, "products"))
+    with pytest.raises(ReadRefused):
+        run_read(shop, sql)
+    assert (count(shop, "customers"), count(shop, "orders"), count(shop, "products")) == before
+
+
+def test_attach_and_vacuum_into_cannot_create_files(shop: Path, tmp_path: Path) -> None:
+    for sql in (
+        f"attach database '{tmp_path / 'evil.db'}' as e",
+        f"vacuum into '{tmp_path / 'copy.db'}'",
+    ):
+        with pytest.raises(ReadRefused):
+            run_read(shop, sql)
+    assert not (tmp_path / "evil.db").exists()
+    assert not (tmp_path / "copy.db").exists()
+
+
+def test_more_than_one_statement_is_refused(shop: Path) -> None:
+    with pytest.raises(ReadRefused):
+        run_read(shop, "select 1; select 2")
+
+
+def test_a_runaway_query_is_stopped_by_the_time_limit(shop: Path) -> None:
+    with pytest.raises(ReadRefused, match="time limit"):
+        run_read(
+            shop,
+            "with recursive r(n) as (select 1 union all select n + 1 from r) "
+            "select count(*) from r",
+            timeout_s=0.3,
+        )
+
+
+def test_a_syntax_error_is_reported_as_a_refusal_with_the_reason(shop: Path) -> None:
+    with pytest.raises(ReadRefused, match="syntax error"):
+        run_read(shop, "selec id from customers")
+
+
+def test_a_missing_database_file_is_never_created(tmp_path: Path) -> None:
+    missing = tmp_path / "nope.db"
+    with pytest.raises(ReadRefused):
+        run_read(missing, "select 1")
+    assert not missing.exists()
+
+
+def test_table_valued_json_each_is_refused(shop: Path) -> None:
+    # The function allow-list never sees json_each (tests/sqlite_behaviour); the read path
+    # allow-lists the tables a query may read instead.
+    with pytest.raises(ReadRefused, match="json_each"):
+        run_read(shop, "select * from json_each('[1,2]')")
+    # Without naming a column SQLite reports the read with no database name; still refused.
+    with pytest.raises(ReadRefused, match="json_each"):
+        run_read(shop, "select count(*) from json_each('[1,2]')")
+
+
+def test_a_cte_read_without_columns_is_allowed(shop: Path) -> None:
+    result = run_read(shop, "with x as (select id from orders) select count(*) from x")
+    assert result.rows == ((12,),)
+
+
+@pytest.mark.parametrize("bad", [0, -1])
+def test_max_rows_must_be_positive(shop: Path, bad: int) -> None:
+    with pytest.raises(ValueError, match="max_rows"):
+        run_read(shop, "select 1", max_rows=bad)
+
+
+def test_a_doubling_string_hits_the_length_limit_instead_of_exhausting_memory(shop: Path) -> None:
+    # Security review: without engine limits this reached 1.2 GB of memory in 0.4 s.
+    with pytest.raises(ReadRefused, match="too big"):
+        run_read(
+            shop,
+            "with recursive r(s) as (select 'a' union all select s || s from r) "
+            "select length(s) from r",
+        )
+
+
+def test_results_are_capped_by_total_size(shop: Path) -> None:
+    result = run_read(shop, "select name, email from customers order by id", max_result_bytes=60)
+    assert result.truncated is True
+    assert 0 < len(result.rows) < 8
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "select count(*) from \"JSON_EACH\"('[1]')",
+        "select count(*) from generate_series(1, 3)",
+        "select count(*) from dbstat",
+        "select count(*) from pragma_function_list",
+        "select count(*) from sqlite_master",
+    ],
+)
+def test_builtin_virtual_tables_are_refused_in_any_spelling(shop: Path, sql: str) -> None:
+    with pytest.raises(ReadRefused):
+        run_read(shop, sql)
