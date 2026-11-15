@@ -62,6 +62,7 @@ class Column:
     max_len: int = 100  # VARCHAR length on MySQL; TEXT columns only
     case_sensitive: bool = False  # binary collation on MySQL (SQLite compares case-sensitively)
     autoincrement: bool = False
+    volatile: bool = False  # filled by the engine at run time (e.g. a timestamp): not compared
 
 
 @dataclass(frozen=True)
@@ -361,7 +362,7 @@ SHOP = Database(
             (
                 _id(autoincrement=True),
                 Column("message", _TXT, not_null=True, max_len=200),
-                Column("logged_at", _DTIME, not_null=True),
+                Column("logged_at", _DTIME, not_null=True, volatile=True),
             ),
             ("id",),
             (
@@ -555,3 +556,12 @@ MAKERSPACE = Database(
 )
 
 DATABASES: dict[str, Database] = {db.name: db for db in (SHOP, CLINIC, MAKERSPACE)}
+
+
+def volatile_columns(db_name: str | None = None) -> frozenset[tuple[str, str]]:
+    """(table, column) pairs whose values the engine sets at run time, in the named sample
+    database (or in any of them when no name is given)."""
+    dbs = [DATABASES[db_name]] if db_name is not None else list(DATABASES.values())
+    return frozenset(
+        (t.name, c.name) for db in dbs for t in db.tables for c in t.columns if c.volatile
+    )
