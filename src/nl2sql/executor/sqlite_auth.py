@@ -118,7 +118,7 @@ _ALTER_FUNCTIONS = frozenset(
      "sqlite_drop_column", "sqlite_rename_quotefix", "printf", "substr", "like", "length"}
 )  # fmt: skip
 _SCHEMA_TABLES = frozenset({"sqlite_master", "sqlite_schema", "sqlite_temp_master"})
-_LOGGER_FUNCTIONS = frozenset({"quote", "json_array"})
+_LOGGER_FUNCTIONS = frozenset({"quote", "json_array", "typeof", "hex"})
 
 
 @dataclass(frozen=True)
@@ -151,6 +151,12 @@ class Authorizer:
         self, action: int, arg1: str | None, arg2: str | None, db: str | None, trig: str | None
     ) -> int:
         p = self.policy
+        if (
+            action == S.SQLITE_DROP_TEMP_TRIGGER
+            and arg1 in p.logger_triggers
+            and p.schema_action in ("drop_table", "alter_table")
+        ):
+            return S.SQLITE_OK  # dropping or rebuilding a table drops the executor's own loggers
         if action in _ALWAYS_DENIED:
             return self._deny(f"{_ALWAYS_DENIED[action]} is not allowed")
         if trig is not None and trig in p.logger_triggers:
@@ -196,6 +202,12 @@ class Authorizer:
         p = self.policy
         name = (table or "").lower()
         op = _ROW_WRITES[action]
+        if p.schema_action == "drop_table" and (db, name, action) == (
+            "temp",
+            "sqlite_temp_master",
+            S.SQLITE_DELETE,
+        ):
+            return S.SQLITE_OK  # the dropped table's own logger triggers go with it
         if self._altering and (db, name, action) == ("temp", "sqlite_temp_master", S.SQLITE_UPDATE):
             return S.SQLITE_OK  # RENAME rewrites references in the temp schema (slice 1.3)
         if db != "main":
