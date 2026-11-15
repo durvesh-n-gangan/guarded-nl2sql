@@ -161,3 +161,12 @@ def test_an_append_cut_short_before_the_head_update_is_accepted(tmp_path: Path) 
     )
     head.write_bytes(saved)
     assert len(AuditLog(path).entries()) == 4
+
+
+def test_a_deleted_log_with_its_head_left_is_detected(tmp_path: Path) -> None:
+    # 2.8c review: entries() returned [] for a deleted log.
+    path = tmp_path / "audit.jsonl"
+    _three(path)
+    path.unlink()
+    with pytest.raises(AuditTampered, match="head file records 3"):
+        AuditLog(path).entries()

@@ -5,6 +5,14 @@
   every table (made by the admin account; triggers are not copied, so none can fire), the
   statement runs there as the destructive tier's account, the structures are compared, and
   the scratch database is always dropped.
+- ``undo_mysql`` (PLAN.md §4.5b "Undo as in §4.5"): a row change is undone by inverse
+  statements built from the exact values read inside the apply transaction (never from
+  model SQL), run as the ``ddl`` account with the touched rows locked; it commits only if the
+  touched tables come back exactly as before and no other table changed (a trigger fired by
+  an inverse, a value that does not round-trip). A schema change is undone by restoring the
+  ``mysqldump`` backup as admin, only if the dump's SHA-256 is unchanged and the database
+  still matches the fingerprint taken right after the apply; tables created by the change
+  are removed first. A restore is DDL and cannot be rolled back, so a failure part-way says so.
 - ``apply_mysql`` re-derives the preview (row dry run or scratch preview), refuses if it
   differs, and takes the higher tier. Tier 3 needs the target table's name typed and takes a
   ``mysqldump`` backup first (file 0600; credentials in a temporary 0600 option file that is
@@ -17,14 +25,20 @@ from __future__ import annotations
 
 import contextlib
 import datetime as dt
+import hashlib
 import os
 import secrets
 import subprocess
 import tempfile
 from collections import Counter
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+import pymysql  # type: ignore[import-untyped]
+import sqlglot
+from sqlglot import exp
 
 from nl2sql.executor.mysql_exec import (
     _TIER_ACCOUNT,
@@ -36,13 +50,15 @@ from nl2sql.executor.mysql_exec import (
     _diff,
     _run_with_deadline,
     _schema,
-    _snapshot,
     dry_run_mysql,
 )
 from nl2sql.executor.tiers import DeleteBudget, Tier
 from nl2sql.mysql_setup import DEFAULT_SOCKET, connect
 
 MYSQLDUMP = "/usr/local/mysql/bin/mysqldump"
+MYSQL_CLIENT = "/usr/local/mysql/bin/mysql"
+Raw = tuple[object, ...]
+Reprs = dict[str, Counter[tuple[str, ...]]]
 
 
 class MySQLDataMoved(MySQLRefused):
@@ -58,10 +74,38 @@ class MySQLSchemaPreview:
     rows_lost: dict[str, int]
 
 
+class MySQLUndoRefused(Exception):
+    """The change cannot be undone safely. The message says whether anything changed."""
+
+
+@dataclass(frozen=True)
+class MySQLRowStep:
+    table: str
+    op: str  # I, U or D, as applied
+    old: Raw | None
+    new: Raw | None
+
+
+@dataclass(frozen=True)
+class MySQLUndoRecord:
+    database: str
+    tables: frozenset[str]
+    columns: dict[str, tuple[str, ...]]
+    steps: tuple[MySQLRowStep, ...]
+    rows_before: Reprs
+    rows_after: Reprs
+    backup: Path | None = None
+    backup_sha256: str | None = None
+    fingerprint_before: str | None = None  # set only for schema changes
+    fingerprint_after: str | None = None
+    tables_before: frozenset[str] = frozenset()
+
+
 @dataclass(frozen=True)
 class MySQLApplied:
     tier: Tier
     backup: Path | None
+    undo: MySQLUndoRecord
 
 
 def _structure(cur: Any, database: str) -> dict[str, tuple[object, ...]]:
@@ -155,17 +199,10 @@ def backup_mysql(env: dict[str, str], database: str, folder: Path) -> Path:
     stamp = dt.datetime.now(dt.UTC).strftime("%Y%m%dT%H%M%S%fZ")
     target = folder / f"{database}-{stamp}.sql"
     fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    opt_fd, opt_name = tempfile.mkstemp(suffix=".cnf")
     try:
-        with os.fdopen(opt_fd, "w") as opts:
-            opts.write(
-                "[client]\nuser=nl2sql_admin\n"
-                f"password={env['NL2SQL_MYSQL_ADMIN_PASSWORD']}\n"
-                f"socket={env.get('NL2SQL_MYSQL_SOCKET', DEFAULT_SOCKET)}\n"
-            )
-        with os.fdopen(fd, "w") as out:
+        with _admin_options(env) as opt_name, os.fdopen(fd, "w") as out:
             subprocess.run(  # noqa: S603 - fixed program and arguments
-                [MYSQLDUMP, f"--defaults-extra-file={opt_name}", "--single-transaction",
+                [MYSQLDUMP, f"--defaults-file={opt_name}", "--single-transaction",
                  "--set-gtid-purged=OFF", "--skip-lock-tables", "--triggers",
                  "--no-tablespaces", "--", database],
                 stdout=out, stderr=subprocess.PIPE, check=True, timeout=120,
@@ -173,13 +210,158 @@ def backup_mysql(env: dict[str, str], database: str, folder: Path) -> Path:
     except subprocess.CalledProcessError as exc:
         target.unlink(missing_ok=True)
         raise MySQLRefused(f"backup failed: {exc.stderr.decode()[:200]}") from exc
-    finally:
-        os.unlink(opt_name)
+    except subprocess.TimeoutExpired as exc:
+        target.unlink(missing_ok=True)
+        raise MySQLRefused("backup did not finish within 120 s; nothing was changed") from exc
     return target
 
 
-def _signature(changes: tuple[MySQLChange, ...]) -> Counter[tuple[object, ...]]:
-    return Counter((c.table, c.op, c.old, c.new) for c in changes)
+@contextlib.contextmanager
+def _admin_options(env: dict[str, str]) -> Iterator[str]:
+    """A temporary 0600 option file for the admin account; always removed."""
+    password = env["NL2SQL_MYSQL_ADMIN_PASSWORD"]
+    if any(ch in password for ch in "\r\n\x00"):
+        raise MySQLRefused("the admin password cannot contain line breaks or NUL")
+    quoted = password.replace("\\", "\\\\").replace('"', '\\"')
+    opt_fd, opt_name = tempfile.mkstemp(suffix=".cnf")
+    try:
+        with os.fdopen(opt_fd, "w") as opts:
+            opts.write(
+                f'[client]\nuser=nl2sql_admin\npassword="{quoted}"\n'
+                f"socket={env.get('NL2SQL_MYSQL_SOCKET', DEFAULT_SOCKET)}\n"
+            )
+        yield opt_name
+    finally:
+        os.unlink(opt_name)
+
+
+def _sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+# Everything else a schema change or a restore could alter (slice 2.8c review: primary keys,
+# foreign keys, engines and options, views and routines were not covered).
+_CATALOG_QUERIES = (
+    "select trigger_name, event_object_table, action_statement, definer "
+    "from information_schema.triggers where trigger_schema = %s",
+    "select table_name, index_name, seq_in_index, column_name, non_unique "
+    "from information_schema.statistics where table_schema = %s",
+    "select constraint_name, table_name, referenced_table_name, update_rule, delete_rule "
+    "from information_schema.referential_constraints where constraint_schema = %s",
+    "select constraint_name, table_name, column_name, referenced_column_name, "
+    "ordinal_position from information_schema.key_column_usage where table_schema = %s",
+    "select table_name, table_type, engine, table_collation, create_options "
+    "from information_schema.tables where table_schema = %s",
+    "select table_name, view_definition from information_schema.views where table_schema = %s",
+    "select routine_name, routine_type, routine_definition "
+    "from information_schema.routines where routine_schema = %s",
+)
+
+
+def _fingerprint(env: dict[str, str], database: str) -> tuple[str, frozenset[str]]:
+    """A hash of every table's structure and rows plus the triggers, read as admin with
+    fixed queries; and the table names."""
+    admin = connect("admin", env, database)
+    try:
+        with admin.cursor() as cur:
+            structure = sorted(_structure(cur, database).items(), key=repr)
+            cur.execute(
+                "select lower(table_name) from information_schema.tables "
+                "where table_schema = %s and table_type = 'BASE TABLE'",
+                (database,),
+            )
+            tables = sorted(str(r[0]) for r in cur.fetchall())
+            data = {}
+            for table in tables:
+                cur.execute(f"select * from {_bq(table)}")  # noqa: S608 - names from the server
+                data[table] = sorted(repr(tuple(r)) for r in cur.fetchall())
+            catalog = []
+            for query in _CATALOG_QUERIES:
+                cur.execute(query, (database,))
+                catalog.append(sorted(repr(tuple(r)) for r in cur.fetchall()))
+        admin.commit()
+    finally:
+        admin.close()
+    blob = repr((structure, data, catalog)).encode()
+    return hashlib.sha256(blob).hexdigest(), frozenset(tables)
+
+
+def _raw_rows(
+    con: Any, tables: frozenset[str], *, lock: bool = False
+) -> dict[str, tuple[tuple[str, ...], list[Raw]]]:
+    out: dict[str, tuple[tuple[str, ...], list[Raw]]] = {}
+    with con.cursor() as cur:
+        for table in sorted(tables):
+            suffix = " for update" if lock else ""
+            cur.execute(f"select * from {_bq(table)}{suffix}")  # noqa: S608 - names from schema
+            names = tuple(str(d[0]) for d in cur.description or ())
+            out[table] = (names, [tuple(r) for r in cur.fetchall()])
+    return out
+
+
+def _reprs(raw: dict[str, tuple[tuple[str, ...], list[Raw]]]) -> Reprs:
+    # Same form as mysql_exec._snapshot, so _diff and the preview signature apply unchanged.
+    return {t: Counter(tuple(repr(v) for v in r) for r in rows) for t, (_, rows) in raw.items()}
+
+
+def _signature(
+    changes: tuple[MySQLChange, ...],
+    exact_tables: frozenset[str],
+    auto: dict[str, frozenset[int]],
+) -> Counter[tuple[object, ...]]:
+    """What must match between preview and apply. Rows of the statement's own tables and its
+    cascades match exactly, except an AUTO_INCREMENT value of an inserted row (a rolled-back
+    dry run still advances the counter, so the apply gets the next id). Tables written only
+    by approved triggers match by table and operation, as on SQLite (their rows can carry
+    NOW() values)."""
+
+    def masked(change: MySQLChange) -> tuple[str, ...] | None:
+        hidden = auto.get(change.table, frozenset())
+        if change.op != "I" or change.new is None or not hidden:
+            return change.new
+        return tuple("<auto>" if i in hidden else v for i, v in enumerate(change.new))
+
+    return Counter(
+        (c.table, c.op, c.old, masked(c)) if c.table in exact_tables else (c.table, c.op)
+        for c in changes
+    )
+
+
+def _insert_columns(sql: str) -> frozenset[str] | None:
+    """The column list of a plain INSERT, or None (no list, or not an INSERT)."""
+    tree = sqlglot.parse_one(sql, read="mysql")
+    if not isinstance(tree, exp.Insert) or not isinstance(tree.this, exp.Schema):
+        return None
+    return frozenset(c.name.lower() for c in tree.this.expressions)
+
+
+def _server_assigned(
+    env: dict[str, str], database: str, decision: Any
+) -> dict[str, frozenset[int]]:
+    """Positions of AUTO_INCREMENT columns the server fills in: only for an INSERT into its
+    own table whose column list leaves the column out (slice 2.8c review: an id computed by
+    the statement, or a key changed by an UPDATE, must match the preview exactly)."""
+    if decision.kind != "insert":
+        return {}
+    named = _insert_columns(decision.sql)
+    if named is None:
+        return {}
+    con = connect("read", env, database)
+    try:
+        with con.cursor() as cur:
+            cur.execute(
+                "select lower(table_name), lower(column_name), ordinal_position "
+                "from information_schema.columns "
+                "where table_schema = database() and extra like %s",
+                ("%auto_increment%",),
+            )
+            found: dict[str, set[int]] = {}
+            for table, column, position in cur.fetchall():
+                if table in decision.tables_written and column not in named:
+                    found.setdefault(str(table), set()).add(int(position) - 1)
+        return {t: frozenset(p) for t, p in found.items()}
+    finally:
+        con.close()
 
 
 def _positions(
@@ -221,7 +403,9 @@ def apply_mysql(
             raise MySQLRefused(
                 f"this change is destructive: type the table name {name!r} to confirm"
             )
+        fingerprint_before, tables_before = _fingerprint(env, database)
         schema_backup = backup_mysql(env, database, backup_dir)
+        backup_hash = _sha256(schema_backup)
         con = connect("ddl", env, database)
         try:
             _run_with_deadline(env, con, fresh_schema.sql, 30.0)
@@ -229,13 +413,29 @@ def apply_mysql(
             raise MySQLRefused(f"{exc} (a backup was taken first: {schema_backup})") from exc
         finally:
             con.close()
-        return MySQLApplied(tier=Tier.DESTRUCTIVE, backup=schema_backup)
+        fingerprint_after, _ = _fingerprint(env, database)
+        record = MySQLUndoRecord(
+            database=database,
+            tables=frozenset(),
+            columns={},
+            steps=(),
+            rows_before={},
+            rows_after={},
+            backup=schema_backup,
+            backup_sha256=backup_hash,
+            fingerprint_before=fingerprint_before,
+            fingerprint_after=fingerprint_after,
+            tables_before=tables_before,
+        )
+        return MySQLApplied(tier=Tier.DESTRUCTIVE, backup=schema_backup, undo=record)
 
     fresh = dry_run_mysql(
         env, database, preview.decision.sql, approved_triggers=approved_triggers, budget=budget
     )
+    exact = fresh.decision.tables_written | fresh.cascade_tables
+    auto = _server_assigned(env, database, fresh.decision)
     if (
-        _signature(fresh.changes) != _signature(preview.changes)
+        _signature(fresh.changes, exact, auto) != _signature(preview.changes, exact, auto)
         or fresh.writable != preview.writable
     ):
         raise MySQLDataMoved("the data changed since the preview; nothing was changed")
@@ -249,14 +449,15 @@ def apply_mysql(
             )
         backup = backup_mysql(env, database, backup_dir)
     positions = _positions(env, database, fresh.writable)
-    con = connect(_TIER_ACCOUNT[tier], env, database)
+    con = connect(_TIER_ACCOUNT[tier], env, database, read_timeout=60)
     try:
         con.begin()
-        before = _snapshot(con, fresh.writable)
+        raw_before = _raw_rows(con, fresh.writable)
         _run_with_deadline(env, con, fresh.decision.sql, 5.0)
-        if _signature(_diff(before, _snapshot(con, fresh.writable), positions)) != _signature(
-            preview.changes
-        ):
+        raw_after = _raw_rows(con, fresh.writable)
+        before, after = _reprs(raw_before), _reprs(raw_after)
+        applied = _diff(before, after, positions)
+        if _signature(applied, exact, auto) != _signature(preview.changes, exact, auto):
             raise MySQLDataMoved("the data changed since the preview; nothing was changed")
         con.commit()
     finally:
@@ -267,4 +468,161 @@ def apply_mysql(
         deleted = sum(1 for c in fresh.changes if c.op == "D")
         if deleted:
             budget.record(deleted)
-    return MySQLApplied(tier=tier, backup=backup)
+    by_repr: dict[tuple[str, tuple[str, ...]], Raw] = {}
+    for raw in (raw_before, raw_after):
+        for table, (_, table_rows) in raw.items():
+            for row in table_rows:
+                by_repr[(table, tuple(repr(v) for v in row))] = row
+    steps = tuple(
+        MySQLRowStep(
+            table=c.table,
+            op=c.op,
+            old=by_repr[(c.table, c.old)] if c.old is not None else None,
+            new=by_repr[(c.table, c.new)] if c.new is not None else None,
+        )
+        for c in applied
+    )
+    record = MySQLUndoRecord(
+        database=database,
+        tables=fresh.writable,
+        columns={t: names for t, (names, _) in raw_before.items()},
+        steps=steps,
+        rows_before=before,
+        rows_after=after,
+        backup=backup,
+    )
+    return MySQLApplied(tier=tier, backup=backup, undo=record)
+
+
+def undo_mysql(env: dict[str, str], record: MySQLUndoRecord) -> None:
+    """Reverse the change ``record`` describes, or refuse (see the module docstring)."""
+    if record.fingerprint_before is not None:
+        _undo_schema(env, record)
+    else:
+        _undo_rows(env, record)
+
+
+def _base_tables(con: Any) -> frozenset[str]:
+    with con.cursor() as cur:
+        cur.execute(
+            "select lower(table_name) from information_schema.tables "
+            "where table_schema = database() and table_type = 'BASE TABLE'"
+        )
+        return frozenset(str(r[0]) for r in cur.fetchall())
+
+
+def _inverse(cur: Any, step: MySQLRowStep, columns: tuple[str, ...]) -> None:
+    table = _bq(step.table)
+    match = " and ".join(f"{_bq(c)} <=> %s" for c in columns)
+    if step.op == "I":
+        sql, params = f"delete from {table} where {match} limit 1", step.new  # noqa: S608
+    elif step.op == "D":
+        names = ", ".join(_bq(c) for c in columns)
+        marks = ", ".join(["%s"] * len(columns))
+        sql, params = f"insert into {table} ({names}) values ({marks})", step.old  # noqa: S608
+    else:
+        assign = ", ".join(f"{_bq(c)} = %s" for c in columns)
+        sql = f"update {table} set {assign} where {match} limit 1"  # noqa: S608
+        params = (*(step.old or ()), *(step.new or ()))
+    # Executor-built and parameterised; values from the apply. A row may already be back
+    # (an ON UPDATE / ON DELETE cascade of an earlier inverse did it), so no match is not an
+    # error here: the exact comparison at the end decides.
+    cur.execute(sql, params)
+
+
+_FK_ERRORS = frozenset({1451, 1452})  # row is referenced / referenced row missing
+
+
+def _undo_rows(env: dict[str, str], record: MySQLUndoRecord) -> None:
+    con = connect("ddl", env, record.database, read_timeout=60)
+    try:
+        con.begin()
+        if _reprs(_raw_rows(con, record.tables, lock=True)) != record.rows_after:
+            raise MySQLUndoRefused(
+                "the rows this change touched have changed since; nothing was undone"
+            )
+        others = _base_tables(con) - record.tables
+        others_before = _reprs(_raw_rows(con, others, lock=True))
+        # Foreign keys stay checked (slice 2.8c review: with checks off an undo could leave
+        # an orphan in a table it did not touch). An inverse that a foreign key blocks is
+        # retried in the next round, so parents are restored before their children; a round
+        # that makes no progress means rows added since depend on this change.
+        pending = list(reversed(record.steps))
+        with con.cursor() as cur:
+            while pending:
+                blocked = []
+                for step in pending:
+                    try:
+                        _inverse(cur, step, record.columns[step.table])
+                    except pymysql.err.IntegrityError as exc:
+                        if not exc.args or exc.args[0] not in _FK_ERRORS:
+                            raise
+                        blocked.append(step)
+                if len(blocked) == len(pending):
+                    raise MySQLUndoRefused(
+                        "an exact undo is not possible (rows added since depend on this "
+                        "change through a foreign key); nothing was undone"
+                    )
+                pending = blocked
+        if (
+            _reprs(_raw_rows(con, record.tables)) != record.rows_before
+            or _reprs(_raw_rows(con, others)) != others_before
+        ):
+            raise MySQLUndoRefused(
+                "an exact undo is not possible (a trigger or a value would not be restored "
+                "exactly); nothing was undone"
+            )
+        con.commit()
+    except pymysql.err.MySQLError as exc:
+        reason = str(exc.args[-1]) if exc.args else str(exc)
+        raise MySQLUndoRefused(f"undo failed: {reason}; nothing was undone") from exc
+    finally:
+        with contextlib.suppress(pymysql.err.MySQLError):
+            con.rollback()
+        con.close()
+
+
+def _undo_schema(env: dict[str, str], record: MySQLUndoRecord) -> None:
+    backup = record.backup
+    if backup is None or not backup.exists():
+        raise MySQLUndoRefused("this schema change has no backup to restore")
+    dump_bytes = backup.read_bytes()  # hash exactly the bytes that are restored
+    if hashlib.sha256(dump_bytes).hexdigest() != record.backup_sha256:
+        raise MySQLUndoRefused(
+            f"the backup file has changed since it was taken; it will not be restored ({backup})"
+        )
+    now, tables_now = _fingerprint(env, record.database)
+    if now != record.fingerprint_after:
+        raise MySQLUndoRefused(
+            "the database has changed since the change was applied; nothing was undone. "
+            f"The backup is at {backup}"
+        )
+    try:
+        with _admin_options(env) as opt_name:
+            subprocess.run(  # noqa: S603 - fixed program; the dump's hash was checked above
+                [MYSQL_CLIENT, f"--defaults-file={opt_name}", "--", record.database],
+                input=dump_bytes, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                check=True, timeout=300,
+            )  # fmt: skip
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+        detail = exc.stderr.decode()[:200] if isinstance(exc.stderr, bytes) else "timed out"
+        raise MySQLUndoRefused(
+            f"the restore failed part-way ({detail}); the database may be partly restored. "
+            f"Restore {backup} by hand"
+        ) from exc
+    # Only after a complete restore: remove the tables the change created.
+    admin = connect("admin", env, record.database)
+    try:
+        with admin.cursor() as cur:
+            cur.execute("set session foreign_key_checks = 0")
+            for table in sorted(tables_now - record.tables_before):
+                cur.execute(f"drop table if exists {_bq(table)}")
+        admin.commit()
+    finally:
+        admin.close()
+    restored, _ = _fingerprint(env, record.database)
+    if restored != record.fingerprint_before:
+        raise MySQLUndoRefused(
+            "the backup was restored but the database differs from before the change; "
+            f"check it against {backup}"
+        )

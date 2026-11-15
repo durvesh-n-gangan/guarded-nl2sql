@@ -163,6 +163,11 @@ def _parse(sql: str, dialect: Dialect) -> exp.Expr:
         raise GateRejected(f"does not parse as {dialect} SQL: {first}") from exc
     if len(statements) != 1:
         raise GateRejected(f"exactly one statement is allowed, found {len(statements)}")
+    for ident in statements[0].find_all(exp.Identifier):
+        # Slice 2.8c review: mysqldump writes names raw at line start, so a newline in a name
+        # could carry a client command into a dump that undo restores.
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in ident.name):
+            raise GateRejected("identifiers may not contain control characters")
     return statements[0]
 
 

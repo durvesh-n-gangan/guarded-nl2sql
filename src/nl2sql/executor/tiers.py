@@ -68,19 +68,29 @@ def escalate(tier: Tier, *, changed_rows: int, table_rows: int) -> Tier:
 
 
 def escalate_tables(
-    tier: Tier, *, changed: Mapping[str, int], table_rows: Mapping[str, int]
+    tier: Tier,
+    *,
+    changed: Mapping[str, int],
+    table_rows: Mapping[str, int],
+    inserted: int = 0,
 ) -> Tier:
     """``escalate`` over every table a statement changes, cascades and triggers included.
 
     A tier-2 statement becomes tier 3 when the rows it updates or deletes in all tables
     together pass TIER2_ROW_LIMIT, or when it changes more than half of any one table
     (phase 2 review: a key-lookup delete could cascade into any number of child rows).
+    ``changed`` counts updated and deleted rows; ``inserted`` counts rows a tier-2 statement
+    (an upsert) inserts into its own table. A tier-1 insert is escalated the same way when an
+    approved trigger or a cascade updates or deletes rows (slice 2.8c review); the rows it
+    inserts itself do not escalate it (PLAN.md §4.4: tier 1 shows the new rows).
     """
-    if any(n < 0 for n in changed.values()) or any(n < 0 for n in table_rows.values()):
+    counts = (*changed.values(), *table_rows.values(), inserted)
+    if any(n < 0 for n in counts):
         raise ValueError("row counts cannot be negative")
-    if tier is not Tier.CHANGE:
+    if tier not in (Tier.ADD, Tier.CHANGE):
         return tier
-    if sum(changed.values()) > TIER2_ROW_LIMIT:
+    own = inserted if tier is Tier.CHANGE else 0
+    if sum(changed.values()) + own > TIER2_ROW_LIMIT:
         return Tier.DESTRUCTIVE
     for table, n in changed.items():
         if n and n * 2 > table_rows.get(table, 0):

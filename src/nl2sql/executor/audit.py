@@ -124,6 +124,7 @@ class AuditLog:
     def entries(self) -> list[dict[str, Any]]:
         """All entries, after verifying the hash chain."""
         if not self.path.exists():
+            self._check_head([])  # a deleted log whose head file remains is tampering
             return []
         out: list[dict[str, Any]] = []
         expected = _GENESIS

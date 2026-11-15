@@ -513,3 +513,10 @@ def test_table_names_with_backticks_or_quotes_are_rejected() -> None:
     # Slice 2.8 review: a backtick in a table name could inject into the executor's own SQL.
     assert "backticks" in rejected("create table `a``b` (x int)", "mysql")
     assert "backticks" in rejected('create table "a""b" (x int)')
+
+
+def test_identifiers_with_control_characters_are_rejected() -> None:
+    # 2.8c review: mysqldump writes table names raw at line start; a newline in a name could
+    # smuggle a client command into a dump that undo restores.
+    assert "control" in rejected("create table `a\nb` (x int)", "mysql")
+    assert "control" in rejected("alter table customers add column `a\tb` int", "mysql")

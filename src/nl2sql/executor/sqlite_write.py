@@ -388,7 +388,9 @@ def _escalated(
     budget: DeleteBudget | None,
 ) -> Tier:
     changed = Counter(c.table.lower() for c in changes if c.op in ("U", "D"))
-    tier = escalate_tables(static, changed=changed, table_rows=counts_before)
+    targets = {t.lower() for t in decision.tables_written}
+    inserted = sum(1 for c in changes if c.op == "I" and c.table.lower() in targets)
+    tier = escalate_tables(static, changed=changed, table_rows=counts_before, inserted=inserted)
     deleted = sum(1 for c in changes if c.op == "D")
     if budget is not None and deleted:
         tier = max(tier, budget.tier_for_delete(tier, rows=deleted))

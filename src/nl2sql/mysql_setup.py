@@ -145,9 +145,12 @@ def setup_accounts(env: dict[str, str]) -> None:
                     f"CREATE USER IF NOT EXISTS '{account.user}'@'localhost' IDENTIFIED BY %s",
                     (env[_key(name)],),
                 )
+                # PASSWORD REQUIRE CURRENT: without it any account may change its own
+                # password with no privilege at all (found by the MySQL attack suite, slice
+                # 2.8c: with the gate bypassed, the read account changed its password).
                 cur.execute(
                     f"ALTER USER '{account.user}'@'localhost' IDENTIFIED BY %s "
-                    "WITH MAX_USER_CONNECTIONS 20",
+                    "WITH MAX_USER_CONNECTIONS 20 PASSWORD REQUIRE CURRENT",
                     (env[_key(name)],),
                 )
                 cur.execute(

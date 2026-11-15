@@ -37,9 +37,13 @@ from nl2sql.executor.tiers import DeleteBudget, Tier, assign_tier, escalate_tabl
 from nl2sql.mysql_setup import connect
 
 _TIER_ACCOUNT = {Tier.READ: "read", Tier.ADD: "add", Tier.CHANGE: "change", Tier.DESTRUCTIVE: "ddl"}
-_TRIGGER_WRITE = re.compile(
-    r"\b(?:insert\s+(?:ignore\s+)?into|update|delete\s+from)\s+`?(\w+)`?", re.IGNORECASE
-)
+# A trigger body is followed by every table name it mentions (an over-approximation: tables
+# it only reads are snapshotted too). Bodies that call procedures, run dynamic SQL or name a
+# project database cannot be followed and are refused (slice 2.8c review: a write regex
+# missed REPLACE, joins and qualified names). The definer (admin) is granted nothing outside
+# nl2sql_% databases, so those are the only other places a trigger could write.
+_WORD = re.compile(r"\w+")
+_UNFOLLOWABLE = re.compile(r"\b(?:call|prepare|execute)\b|\bnl2sql_\w*`?\s*\.", re.IGNORECASE)
 
 
 class MySQLRefused(Exception):
@@ -301,7 +305,12 @@ def dry_run_mysql(
                         f"the statement can fire trigger {name}, which runs with its owner's "
                         "rights; approve it to continue"
                     )
-                found.update(m.group(1).lower() for m in _TRIGGER_WRITE.finditer(action))
+                if _UNFOLLOWABLE.search(action):
+                    raise MySQLRefused(
+                        f"trigger {name} cannot be followed (it calls a procedure, runs dynamic "
+                        "SQL or names another database); a dry run is not possible"
+                    )
+                found.update(w.lower() for w in _WORD.findall(action))
         frontier = (found & schema.gate.tables) - writable
         writable |= frontier
     writable_set = frozenset(writable)
@@ -309,7 +318,8 @@ def dry_run_mysql(
         bad = ", ".join(sorted(writable_set & schema.non_transactional))
         raise MySQLRefused(f"{bad} cannot be rolled back (not InnoDB); a dry run is not possible")
     columns: dict[str, tuple[int, ...]] = {}
-    con = connect(_TIER_ACCOUNT[static], env, database)
+    # read_timeout is a second bound if the KILL QUERY in _run_with_deadline cannot be sent.
+    con = connect(_TIER_ACCOUNT[static], env, database, read_timeout=int(timeout_s) + 30)
     try:
         with con.cursor() as cur:
             for table in writable_set:
@@ -328,7 +338,8 @@ def dry_run_mysql(
     changes = _diff(before, after, columns)
     changed = Counter(c.table for c in changes if c.op in ("U", "D"))
     rows = {t: sum(counter.values()) for t, counter in before.items()}
-    tier = escalate_tables(static, changed=changed, table_rows=rows)
+    inserted = sum(1 for c in changes if c.op == "I" and c.table in decision.tables_written)
+    tier = escalate_tables(static, changed=changed, table_rows=rows, inserted=inserted)
     deleted = sum(1 for c in changes if c.op == "D")
     if budget is not None and deleted:
         tier = max(tier, budget.tier_for_delete(tier, rows=deleted))

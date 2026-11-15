@@ -133,3 +133,13 @@ def test_escalation_counts_every_table_a_statement_changes() -> None:
     assert escalate_tables(Tier.ADD, changed={"a": 0}, table_rows={"a": 0}) is Tier.ADD
     with pytest.raises(ValueError, match="negative"):
         escalate_tables(Tier.CHANGE, changed={"a": -1}, table_rows={"a": 1})
+
+
+def test_inserts_that_change_many_rows_elsewhere_are_escalated() -> None:
+    # 2.8c review: a tier-1 insert whose approved trigger updates many rows stayed tier 1;
+    # an upsert inserting many rows stayed tier 2.
+    from nl2sql.executor.tiers import escalate_tables
+
+    assert escalate_tables(Tier.ADD, changed={"a": 25}, table_rows={"a": 1000}) is Tier.DESTRUCTIVE
+    assert escalate_tables(Tier.ADD, changed={}, table_rows={}, inserted=500) is Tier.ADD
+    assert escalate_tables(Tier.CHANGE, changed={}, table_rows={}, inserted=25) is Tier.DESTRUCTIVE

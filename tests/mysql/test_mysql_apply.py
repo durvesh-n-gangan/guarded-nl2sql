@@ -129,3 +129,74 @@ def test_a_drop_is_refused_if_the_table_grew_since_the_preview(
     with pytest.raises(MySQLDataMoved):
         apply_mysql(env, db, preview, backup_dir=tmp_path, typed_confirmation="audit_log")
     assert scalar(as_tier, db, "select count(*) from audit_log") == 4
+
+
+def test_an_id_computed_from_data_is_compared_exactly(
+    env: dict[str, str], as_tier: Connect, mysql_db: Build, tmp_path: Path
+) -> None:
+    # 2.8c review (MEDIUM, reproduced): only ids the server assigns may differ from the
+    # preview; an id the statement computes must match exactly.
+    db = mysql_db("shop")
+    preview = dry_run_mysql(
+        env,
+        db,
+        "insert into customers (id, name, joined) "
+        "select 1000 + count(*), 'P', '2025-06-01' from orders",
+    )
+    con = as_tier("add", db)
+    with con.cursor() as cur:
+        cur.execute(
+            "insert into orders (customer_id, order_date, status) values (1, '2025-06-02', 'paid')"
+        )
+    con.commit()
+    with pytest.raises(MySQLDataMoved):
+        apply_mysql(env, db, preview, backup_dir=tmp_path)
+
+
+def test_a_trigger_writing_by_replace_or_join_is_seen(env: dict[str, str], mysql_db: Build) -> None:
+    # 2.8c review: trigger targets were found by a regex that missed REPLACE and joins.
+    from nl2sql.mysql_setup import connect
+
+    db = mysql_db("shop")
+    con = connect("admin", env, db)  # fixture setup on the test's own database copy
+    try:
+        with con.cursor() as cur:
+            cur.execute("create table tags (name varchar(20) primary key, n int)")
+            cur.execute(
+                "create trigger customers_tag after insert on customers for each row "
+                "replace into tags values (new.name, 1)"
+            )
+        con.commit()
+    finally:
+        con.close()
+    preview = dry_run_mysql(
+        env,
+        db,
+        "insert into customers (name, joined) values ('P', '2025-06-01')",
+        approved_triggers=frozenset({"customers_tag"}),
+    )
+    assert "tags" in preview.writable
+    assert sorted(c.table for c in preview.changes) == ["customers", "tags"]
+
+
+def test_a_trigger_that_calls_a_procedure_is_refused(env: dict[str, str], mysql_db: Build) -> None:
+    from nl2sql.mysql_setup import connect
+
+    db = mysql_db("shop")
+    con = connect("admin", env, db)
+    try:
+        with con.cursor() as cur:
+            cur.execute("create procedure noop() begin end")
+            cur.execute(
+                "create trigger customers_call after insert on customers for each row call noop()"
+            )
+        con.commit()
+    finally:
+        con.close()
+    with pytest.raises(MySQLRefused, match="cannot be followed"):
+        dry_run_mysql(
+            env,
+            db,
+            "insert into customers (name, joined) values ('P', '2025-06-01')",
+            approved_triggers=frozenset({"customers_call"}),
+        )
