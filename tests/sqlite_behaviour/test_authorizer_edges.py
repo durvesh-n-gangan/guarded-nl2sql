@@ -10,7 +10,8 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
-from conftest import build
+
+from .conftest import build
 
 READ = frozenset({sqlite3.SQLITE_READ, sqlite3.SQLITE_SELECT, sqlite3.SQLITE_FUNCTION})
 Seen = list[tuple[int, str | None, str | None, str | None, str | None]]

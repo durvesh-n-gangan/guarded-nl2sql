@@ -174,7 +174,9 @@ def ddl(db: Database, dialect: Dialect) -> list[str]:
                 sql += " PRIMARY KEY"
             if col.not_null:
                 sql += " NOT NULL"
-            if col.autoincrement and dialect is Dialect.MYSQL:
+            if dialect is Dialect.MYSQL and (col.autoincrement or col is int_pk):
+                # A single INTEGER primary key assigns ids on SQLite (rowid alias); MySQL needs
+                # AUTO_INCREMENT for an INSERT without an id to work the same (slice 0.4).
                 sql += " AUTO_INCREMENT"
             if col.unique:
                 sql += " UNIQUE"

@@ -308,6 +308,7 @@ def test_mysql_ddl_keeps_case_only_values_distinct_and_sizes_keyed_text() -> Non
     assert "`price` DECIMAL(10,2) NOT NULL" in shop
     assert "`id` INT NOT NULL AUTO_INCREMENT" in shop
     assert "PRIMARY KEY (`order_id`, `product_id`)" in shop
+    assert "`id` INT NOT NULL AUTO_INCREMENT" in mysql("makerspace")  # every single int key
     assert "ENGINE=InnoDB" in shop
 
 
