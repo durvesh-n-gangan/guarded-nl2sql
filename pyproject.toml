@@ -35,6 +35,8 @@ python-downloads = "never"
 target-version = "py312"
 line-length = 100
 src = ["src", "tests"]
+# Python only: ruff would otherwise also format the Markdown docs (PLAN.md, research notes).
+include = ["src/**/*.py", "tests/**/*.py"]
 extend-exclude = ["spikes", "papers"]
 
 [tool.ruff.lint]
