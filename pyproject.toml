@@ -1,0 +1,62 @@
+[project]
+name = "nl2sql"
+version = "0.1.0"
+description = "Local natural-language-to-SQL assistant with a safe write path (see PLAN.md)."
+requires-python = ">=3.12"
+dependencies = [
+    "sqlglot==30.31.0",
+    "httpx",
+    "rapidfuzz",
+    "pyarrow",
+    "huggingface_hub",
+    "fastapi",
+    "uvicorn",
+    "PyMySQL",
+    "sqlparse",
+    "nltk",
+]
+
+[dependency-groups]
+dev = [
+    "pytest",
+    "pytest-cov",
+    "ruff",
+    "mypy",
+]
+
+[build-system]
+requires = ["uv_build>=0.12,<0.13"]
+build-backend = "uv_build"
+
+[tool.uv]
+python-downloads = "never"
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+src = ["src", "tests"]
+extend-exclude = ["spikes", "papers"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM", "S", "PT"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101"]
+
+[tool.mypy]
+strict = true
+files = ["src/nl2sql", "tests"]
+exclude = ["spikes/"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "--cov=nl2sql --cov-report=term-missing"
+
+[tool.coverage.run]
+source = ["nl2sql"]
+branch = true
+
+[tool.coverage.report]
+# Floor for all library code; the gate, executor and scoring modules are held to 90%
+# by per-module checks added in phases 1 and 2.
+fail_under = 80

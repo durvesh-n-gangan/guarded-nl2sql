@@ -1,0 +1,55 @@
+# Research material and downloads (never committed)
+# Anchored to the repo root so package folders such as src/nl2sql/data/ are kept
+/papers/
+/data/
+/ds/
+/datasets/
+/downloads/
+
+# Model weights, adapters, quantised models
+*.gguf
+*.safetensors
+*.bin
+*.pt
+*.pth
+*.ckpt
+/adapters/
+/checkpoints/
+/models/
+/outputs/
+
+# Database files, except small test fixtures
+*.sqlite
+*.sqlite3
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+!tests/fixtures/**/*.sqlite
+!tests/fixtures/**/*.sqlite3
+!tests/fixtures/**/*.db
+
+# Secrets and local config
+.env
+.env.*
+!.env.example
+
+# Claude session data
+.claude/session-data/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+coverage.xml
+htmlcov/
+*.egg-info/
+dist/
+build/
+
+# OS
+.DS_Store
