@@ -14,8 +14,9 @@ tier   name         statements
 =====  ===========  ===========================================================================
 
 ``assign_tier`` gives the static tier from the gate's decision. After the dry run,
-``escalate`` moves a tier-2 statement to tier 3 when it would change more than
-TIER2_ROW_LIMIT rows or more than half the table. Because each request is one statement,
+``escalate_tables`` moves a tier-2 statement to tier 3 when it would change more than
+TIER2_ROW_LIMIT rows in all tables together (cascaded and trigger rows included) or more
+than half of any table. Because each request is one statement,
 deletes are also counted per session (``DeleteBudget``): once the rows deleted in the last
 hour pass TIER2_ROW_LIMIT, every further delete is tier 3.
 
@@ -28,7 +29,7 @@ from __future__ import annotations
 
 import time
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from enum import IntEnum
 
@@ -63,6 +64,27 @@ def escalate(tier: Tier, *, changed_rows: int, table_rows: int) -> Tier:
         raise ValueError("row counts cannot be negative")
     if tier is Tier.CHANGE and (changed_rows > TIER2_ROW_LIMIT or changed_rows * 2 > table_rows):
         return Tier.DESTRUCTIVE
+    return tier
+
+
+def escalate_tables(
+    tier: Tier, *, changed: Mapping[str, int], table_rows: Mapping[str, int]
+) -> Tier:
+    """``escalate`` over every table a statement changes, cascades and triggers included.
+
+    A tier-2 statement becomes tier 3 when the rows it updates or deletes in all tables
+    together pass TIER2_ROW_LIMIT, or when it changes more than half of any one table
+    (phase 2 review: a key-lookup delete could cascade into any number of child rows).
+    """
+    if any(n < 0 for n in changed.values()) or any(n < 0 for n in table_rows.values()):
+        raise ValueError("row counts cannot be negative")
+    if tier is not Tier.CHANGE:
+        return tier
+    if sum(changed.values()) > TIER2_ROW_LIMIT:
+        return Tier.DESTRUCTIVE
+    for table, n in changed.items():
+        if n and n * 2 > table_rows.get(table, 0):
+            return Tier.DESTRUCTIVE
     return tier
 
 

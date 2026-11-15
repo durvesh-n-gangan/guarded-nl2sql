@@ -1,6 +1,7 @@
 """MySQL backend (phase 2 slice 2.8a; PLAN.md §4.5b): read path and DML dry run."""
 
 from collections.abc import Callable
+from pathlib import Path
 
 import pytest
 
@@ -215,3 +216,39 @@ def test_a_trigger_fired_by_an_approved_trigger_needs_approval_too(
         env, db, sql, approved_triggers=frozenset({"products_price_audit", "audit_log_copy"})
     )
     assert sorted(c.table for c in preview.changes) == ["audit_copy", "audit_log", "products"]
+
+
+def test_a_key_delete_that_cascades_into_many_rows_is_destructive_on_mysql(
+    env: dict[str, str], mysql_db: Build
+) -> None:
+    # Phase 2 review (HIGH, reproduced): 60 cascaded rows were deleted at tier 2.
+    db = mysql_db("clinic")
+    admin_run(
+        env,
+        db,
+        "insert into prescriptions (appointment_id, drug, dose_mg) values "
+        + ", ".join(f"(1, 'd{n}', 1)" for n in range(30)),
+    )
+    assert dry_run_mysql(env, db, "delete from appointments where id = 1").tier is Tier.DESTRUCTIVE
+    assert dry_run_mysql(env, db, "delete from appointments where id = 2").tier is Tier.CHANGE
+
+
+def test_mysql_deletes_are_counted_against_the_session_budget(
+    env: dict[str, str], mysql_db: Build, tmp_path: Path
+) -> None:
+    from nl2sql.executor.mysql_apply import apply_mysql
+    from nl2sql.executor.tiers import DeleteBudget
+
+    db = mysql_db("shop")
+    budget = DeleteBudget()
+    budget.record(19)
+    preview = dry_run_mysql(
+        env, db, "delete from order_items where order_id = 1 and product_id = 1", budget=budget
+    )
+    assert preview.tier is Tier.CHANGE
+    apply_mysql(env, db, preview, backup_dir=tmp_path, budget=budget)
+    assert budget.deleted_last_hour() == 20
+    again = dry_run_mysql(
+        env, db, "delete from order_items where order_id = 1 and product_id = 5", budget=budget
+    )
+    assert again.tier is Tier.DESTRUCTIVE

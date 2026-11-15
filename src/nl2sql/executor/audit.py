@@ -2,10 +2,15 @@
 
 One JSON object per line: the question, the candidate statements, the chosen SQL, its kind
 and tier, the outcome, a diff summary and a UTC timestamp. The diff summary holds only counts
-per table and operation plus the schema changes, never row values, so the log is not a copy
-of the user's data. Each entry carries the SHA-256 of the previous entry, and reading the log
-verifies the chain, so an edited or removed entry is detected. The file is created 0600 and
-every append is flushed to disk.
+per table and operation plus the schema changes, never row values. The question and the SQL
+are stored as written, so literal values a user typed (a name, a date) do appear in the log.
+
+Each entry carries the SHA-256 of the previous entry, and a separate head file
+(``<log>.head``, 0600) holds the entry count and the hash of the last entry. Reading the log
+verifies both, so an edited, removed or cut-off entry and a torn last line are reported as
+``AuditTampered``. This is tamper-evident against edits to part of the log; someone who can
+rewrite both files consistently is out of scope (the log is local and private, not a
+remote attestation). The files are created 0600 and every append is flushed to disk.
 """
 
 from __future__ import annotations
@@ -50,9 +55,19 @@ def _digest(entry: dict[str, Any]) -> str:
 class AuditLog:
     path: Path
 
-    def _last_hash(self) -> str:
-        entries = self.entries()
-        return _digest(entries[-1]) if entries else _GENESIS
+    @property
+    def head_path(self) -> Path:
+        return self.path.with_name(self.path.name + ".head")
+
+    def _write_head(self, count: int, last: str) -> None:
+        tmp = self.path.with_name(self.path.name + ".head.tmp")
+        tmp.unlink(missing_ok=True)
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump({"count": count, "last": last}, handle)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, self.head_path)
 
     def record(
         self,
@@ -73,10 +88,14 @@ class AuditLog:
             # The lock spans reading the last hash and appending, so two writers cannot
             # both chain onto the same entry.
             fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+            existing = self.entries()
+            prev = _digest(existing[-1]) if existing else _GENESIS
             entry = self._entry(question, candidates, chosen_sql, kind, tier, outcome, diff, detail)
+            entry["prev"] = prev
             handle.write(json.dumps(entry, sort_keys=True) + "\n")
             handle.flush()
             os.fsync(handle.fileno())
+            self._write_head(len(existing) + 1, _digest(entry))
         return entry
 
     def _entry(
@@ -100,7 +119,6 @@ class AuditLog:
             "outcome": outcome,
             "diff": diff or {},
             "detail": detail,
-            "prev": self._last_hash(),
         }
 
     def entries(self) -> list[dict[str, Any]]:
@@ -110,9 +128,34 @@ class AuditLog:
         out: list[dict[str, Any]] = []
         expected = _GENESIS
         for number, line in enumerate(self.path.read_text(encoding="utf-8").splitlines(), 1):
-            entry = json.loads(line)
-            if entry.get("prev") != expected:
+            try:
+                entry = json.loads(line)
+            except json.JSONDecodeError as exc:
+                raise AuditTampered(f"audit log line {number} is damaged or incomplete") from exc
+            if not isinstance(entry, dict) or entry.get("prev") != expected:
                 raise AuditTampered(f"audit log line {number} does not follow line {number - 1}")
             out.append(entry)
             expected = _digest(entry)
+        self._check_head(out)
         return out
+
+    def _check_head(self, entries: list[dict[str, Any]]) -> None:
+        if not self.head_path.exists():
+            if entries:
+                raise AuditTampered(f"audit log has {len(entries)} entries but no head file")
+            return
+        try:
+            head = json.loads(self.head_path.read_text(encoding="utf-8"))
+            count, last = int(head["count"]), str(head["last"])
+        except (ValueError, KeyError, TypeError) as exc:
+            raise AuditTampered("the audit log's head file is damaged") from exc
+        # An append that crashed before the head was rewritten leaves one extra entry,
+        # which is accepted; fewer entries than the head records means some were removed.
+        if (
+            len(entries) < count
+            or len(entries) > count + 1
+            or (count and _digest(entries[count - 1]) != last)
+        ):
+            raise AuditTampered(
+                f"audit log has {len(entries)} entries; its head file records {count}"
+            )

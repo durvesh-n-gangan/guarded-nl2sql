@@ -233,3 +233,21 @@ def test_internal_logger_names_never_reach_the_user(
 def test_a_missing_database_does_not_reveal_its_path(tmp_path: Path) -> None:
     with pytest.raises(WriteRefused, match="^database not found$"):
         dry_run(tmp_path / "secret-folder" / "x.db", "delete from t")
+
+
+def test_a_key_delete_that_cascades_into_many_rows_is_destructive(clinic: Path) -> None:
+    # Phase 2 review (HIGH): a one-row delete cascading into 30 child rows stayed tier 2.
+    con = sqlite3.connect(clinic)  # fixture setup on the test's own copy
+    con.executemany(
+        "insert into prescriptions (appointment_id, drug, dose_mg) values (1, ?, 1)",
+        [(f"d{n}",) for n in range(30)],
+    )
+    con.commit()
+    con.close()
+    result = dry_run(clinic, "delete from appointments where id = 1")
+    assert result.static_tier is Tier.CHANGE
+    assert result.tier is Tier.DESTRUCTIVE
+
+
+def test_a_small_cascade_stays_tier_two(clinic: Path) -> None:
+    assert dry_run(clinic, "delete from appointments where id = 2").tier is Tier.CHANGE

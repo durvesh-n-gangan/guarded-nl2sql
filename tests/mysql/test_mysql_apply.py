@@ -114,3 +114,18 @@ def test_a_destructive_row_change_needs_the_typed_name_and_a_backup(
     applied = apply_mysql(env, db, preview, backup_dir=tmp_path, typed_confirmation="order_items")
     assert applied.backup is not None
     assert scalar(as_tier, db, "select count(*) from order_items") == 0
+
+
+def test_a_drop_is_refused_if_the_table_grew_since_the_preview(
+    env: dict[str, str], as_tier: Connect, mysql_db: Build, tmp_path: Path
+) -> None:
+    # Phase 2 review: the user confirmed "3 rows lost"; more rows must not go silently.
+    db = mysql_db("shop")
+    preview = preview_schema_mysql(env, db, "drop table audit_log")
+    con = as_tier("add", db)
+    with con.cursor() as cur:
+        cur.execute("insert into audit_log (message, logged_at) values ('x', now())")
+    con.commit()
+    with pytest.raises(MySQLDataMoved):
+        apply_mysql(env, db, preview, backup_dir=tmp_path, typed_confirmation="audit_log")
+    assert scalar(as_tier, db, "select count(*) from audit_log") == 4

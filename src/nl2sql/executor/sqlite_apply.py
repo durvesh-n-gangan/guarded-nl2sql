@@ -140,6 +140,10 @@ def _backup(db_path: Path, folder: Path) -> Path:
         dst = sqlite3.connect(target)
         try:
             src.backup(dst)
+        except BaseException:
+            dst.close()
+            target.unlink(missing_ok=True)  # never leave a partial backup to restore from
+            raise
         finally:
             src.close()
             dst.close()

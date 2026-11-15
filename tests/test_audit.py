@@ -100,3 +100,64 @@ def test_schema_changes_are_summarised(tmp_path: Path) -> None:
     assert summary_of(dry_run(db, "drop table audit_log")) == {
         "schema": ["table audit_log dropped"]
     }
+
+
+def _three(path: Path) -> None:
+    log = AuditLog(path)
+    for n in range(3):
+        log.record(
+            question=f"q{n}", candidates=[], chosen_sql=None, kind="read", tier=0, outcome="read"
+        )
+
+
+def test_removing_the_last_entries_is_detected(tmp_path: Path) -> None:
+    # Phase 2 review: the chain alone cannot see a cut tail; a head file anchors it.
+    path = tmp_path / "audit.jsonl"
+    _three(path)
+    lines = path.read_text(encoding="utf-8").splitlines()
+    path.write_text(lines[0] + "\n" + lines[1] + "\n", encoding="utf-8")
+    with pytest.raises(AuditTampered, match="entries"):
+        AuditLog(path).entries()
+
+
+def test_a_torn_last_line_is_reported_as_damage_not_a_crash(tmp_path: Path) -> None:
+    path = tmp_path / "audit.jsonl"
+    _three(path)
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write('{"at": "2026')
+    with pytest.raises(AuditTampered, match="line 4"):
+        AuditLog(path).entries()
+
+
+def test_the_head_file_is_private(tmp_path: Path) -> None:
+    import stat
+
+    path = tmp_path / "audit.jsonl"
+    _three(path)
+    head = path.with_name(path.name + ".head")
+    assert stat.S_IMODE(head.stat().st_mode) == 0o600
+
+
+def test_a_missing_or_damaged_head_file_is_detected(tmp_path: Path) -> None:
+    path = tmp_path / "audit.jsonl"
+    _three(path)
+    head = path.with_name(path.name + ".head")
+    head.write_text("not json", encoding="utf-8")
+    with pytest.raises(AuditTampered, match="head file is damaged"):
+        AuditLog(path).entries()
+    head.unlink()
+    with pytest.raises(AuditTampered, match="no head file"):
+        AuditLog(path).entries()
+
+
+def test_an_append_cut_short_before_the_head_update_is_accepted(tmp_path: Path) -> None:
+    # A crash between the append and the head rewrite leaves exactly one extra entry.
+    path = tmp_path / "audit.jsonl"
+    _three(path)
+    head = path.with_name(path.name + ".head")
+    saved = head.read_bytes()
+    AuditLog(path).record(
+        question="q3", candidates=[], chosen_sql=None, kind="read", tier=0, outcome="read"
+    )
+    head.write_bytes(saved)
+    assert len(AuditLog(path).entries()) == 4

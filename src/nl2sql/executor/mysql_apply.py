@@ -39,7 +39,7 @@ from nl2sql.executor.mysql_exec import (
     _snapshot,
     dry_run_mysql,
 )
-from nl2sql.executor.tiers import Tier
+from nl2sql.executor.tiers import DeleteBudget, Tier
 from nl2sql.mysql_setup import DEFAULT_SOCKET, connect
 
 MYSQLDUMP = "/usr/local/mysql/bin/mysqldump"
@@ -207,10 +207,14 @@ def apply_mysql(
     backup_dir: Path,
     typed_confirmation: str | None = None,
     approved_triggers: frozenset[str] = frozenset(),
+    budget: DeleteBudget | None = None,
 ) -> MySQLApplied:
     if isinstance(preview, MySQLSchemaPreview):
         fresh_schema = preview_schema_mysql(env, database, preview.sql)
-        if fresh_schema.schema_changes != preview.schema_changes:
+        if (
+            fresh_schema.schema_changes != preview.schema_changes
+            or fresh_schema.rows_lost != preview.rows_lost
+        ):
             raise MySQLDataMoved("the schema changed since the preview; nothing was changed")
         if typed_confirmation != fresh_schema.target:
             name = fresh_schema.target
@@ -221,11 +225,15 @@ def apply_mysql(
         con = connect("ddl", env, database)
         try:
             _run_with_deadline(env, con, fresh_schema.sql, 30.0)
+        except MySQLRefused as exc:
+            raise MySQLRefused(f"{exc} (a backup was taken first: {schema_backup})") from exc
         finally:
             con.close()
         return MySQLApplied(tier=Tier.DESTRUCTIVE, backup=schema_backup)
 
-    fresh = dry_run_mysql(env, database, preview.decision.sql, approved_triggers=approved_triggers)
+    fresh = dry_run_mysql(
+        env, database, preview.decision.sql, approved_triggers=approved_triggers, budget=budget
+    )
     if (
         _signature(fresh.changes) != _signature(preview.changes)
         or fresh.writable != preview.writable
@@ -255,4 +263,8 @@ def apply_mysql(
         with contextlib.suppress(Exception):
             con.rollback()
         con.close()
+    if budget is not None:
+        deleted = sum(1 for c in fresh.changes if c.op == "D")
+        if deleted:
+            budget.record(deleted)
     return MySQLApplied(tier=tier, backup=backup)

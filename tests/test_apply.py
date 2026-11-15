@@ -279,3 +279,31 @@ def test_apply_refuses_if_the_table_disappeared_since_the_preview(
     with pytest.raises(WriteRefused, match="unknown table"):
         apply(shop, preview, backup_dir=backups)
     assert list(backups.iterdir()) == []
+
+
+def test_a_failed_backup_leaves_no_partial_file(
+    shop: Path, backups: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Phase 2 review: a partial backup must never be left where a restore could pick it up.
+    from nl2sql.executor import sqlite_apply
+
+    real_connect = sqlite3.connect
+
+    class FailingSource:
+        def __init__(self, con: sqlite3.Connection) -> None:
+            self.con = con
+
+        def backup(self, target: sqlite3.Connection) -> None:
+            raise sqlite3.OperationalError("disk full")
+
+        def close(self) -> None:
+            self.con.close()
+
+    def fake_connect(database: str, *args: object, **kwargs: object) -> object:
+        con = real_connect(database, *args, **kwargs)  # type: ignore[call-overload]
+        return FailingSource(con) if "mode=ro" in str(database) else con
+
+    monkeypatch.setattr(sqlite3, "connect", fake_connect)
+    with pytest.raises(sqlite3.OperationalError, match="disk full"):
+        sqlite_apply._backup(shop, backups)
+    assert list(backups.iterdir()) == []

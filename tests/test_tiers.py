@@ -112,3 +112,24 @@ def test_the_budget_never_lowers_a_tier() -> None:
 def test_the_budget_rejects_negative_counts() -> None:
     with pytest.raises(ValueError, match="rows"):
         DeleteBudget(clock=Clock()).record(-1)
+
+
+def test_escalation_counts_every_table_a_statement_changes() -> None:
+    # Phase 2 review: rows removed by a cascade count too, per table and in total.
+    from nl2sql.executor.tiers import escalate_tables
+
+    assert (
+        escalate_tables(Tier.CHANGE, changed={"a": 1, "b": 2}, table_rows={"a": 10, "b": 10})
+        is Tier.CHANGE
+    )
+    assert (
+        escalate_tables(Tier.CHANGE, changed={"a": 1, "b": 25}, table_rows={"a": 10, "b": 900})
+        is Tier.DESTRUCTIVE
+    )
+    assert (
+        escalate_tables(Tier.CHANGE, changed={"a": 1, "b": 4}, table_rows={"a": 10, "b": 6})
+        is Tier.DESTRUCTIVE
+    )
+    assert escalate_tables(Tier.ADD, changed={"a": 0}, table_rows={"a": 0}) is Tier.ADD
+    with pytest.raises(ValueError, match="negative"):
+        escalate_tables(Tier.CHANGE, changed={"a": -1}, table_rows={"a": 1})

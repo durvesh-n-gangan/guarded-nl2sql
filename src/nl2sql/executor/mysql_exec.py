@@ -23,6 +23,7 @@ implicitly in MySQL and are previewed on a scratch copy (slice 2.8b).
 
 from __future__ import annotations
 
+import contextlib
 import re
 import threading
 from collections import Counter
@@ -32,7 +33,7 @@ import pymysql  # type: ignore[import-untyped]
 
 from nl2sql import gate
 from nl2sql.executor.sqlite_read import ReadResult
-from nl2sql.executor.tiers import Tier, assign_tier, escalate
+from nl2sql.executor.tiers import DeleteBudget, Tier, assign_tier, escalate_tables
 from nl2sql.mysql_setup import connect
 
 _TIER_ACCOUNT = {Tier.READ: "read", Tier.ADD: "add", Tier.CHANGE: "change", Tier.DESTRUCTIVE: "ddl"}
@@ -174,6 +175,7 @@ def _run_with_deadline(
 ) -> None:
     """Run ``sql``; kill it from an admin connection if it outlives ``timeout_s``."""
     killed = threading.Event()
+    kill_failed: list[str] = []
     finished = False
     lock = threading.Lock()
     thread_id = con.thread_id()
@@ -190,8 +192,10 @@ def _run_with_deadline(
                     cur.execute(f"kill query {int(thread_id)}")
             finally:
                 admin.close()
-        except pymysql.err.MySQLError:
-            pass  # the query finished in the meantime; the flag above still decides
+        except pymysql.err.MySQLError as exc:
+            # Either the query finished in the meantime (harmless) or the kill could not be
+            # sent; keep the reason so a stuck query is not reported as a plain timeout.
+            kill_failed.append(str(exc.args[-1]) if exc.args else str(exc))
 
     timer = threading.Timer(timeout_s, kill)
     timer.daemon = True
@@ -201,7 +205,7 @@ def _run_with_deadline(
             cur.execute(sql)
     except pymysql.err.MySQLError as exc:
         if killed.is_set():
-            raise MySQLRefused(f"time limit of {timeout_s:g}s exceeded") from exc
+            raise MySQLRefused(_timeout_message(timeout_s, kill_failed)) from exc
         raise MySQLRefused(str(exc.args[-1]) if exc.args else str(exc)) from exc
     finally:
         with lock:
@@ -209,7 +213,14 @@ def _run_with_deadline(
         timer.cancel()
         timer.join()
     if killed.is_set():
-        raise MySQLRefused(f"time limit of {timeout_s:g}s exceeded")
+        raise MySQLRefused(_timeout_message(timeout_s, kill_failed))
+
+
+def _timeout_message(timeout_s: float, kill_failed: list[str]) -> str:
+    message = f"time limit of {timeout_s:g}s exceeded"
+    if kill_failed:
+        message += f"; the query could not be stopped in time ({kill_failed[0][:120]})"
+    return message
 
 
 def _cascade_children(schema: _Schema, tables: frozenset[str]) -> frozenset[str]:
@@ -264,6 +275,7 @@ def dry_run_mysql(
     sql: str,
     *,
     approved_triggers: frozenset[str] = frozenset(),
+    budget: DeleteBudget | None = None,
     timeout_s: float = 5.0,
 ) -> MySQLDryRun:
     schema, decision = _check(env, database, sql)
@@ -309,15 +321,20 @@ def dry_run_mysql(
         _run_with_deadline(env, con, decision.sql, timeout_s)
         after = _snapshot(con, writable_set)
     finally:
-        con.rollback()
+        # Closing discards the transaction on the server even if this rollback fails.
+        with contextlib.suppress(pymysql.err.MySQLError):
+            con.rollback()
         con.close()
     changes = _diff(before, after, columns)
-    targets = decision.tables_written
-    changed = sum(1 for c in changes if c.table in targets and c.op in ("U", "D"))
-    rows = sum(sum(before[t].values()) for t in targets if t in before)
+    changed = Counter(c.table for c in changes if c.op in ("U", "D"))
+    rows = {t: sum(counter.values()) for t, counter in before.items()}
+    tier = escalate_tables(static, changed=changed, table_rows=rows)
+    deleted = sum(1 for c in changes if c.op == "D")
+    if budget is not None and deleted:
+        tier = max(tier, budget.tier_for_delete(tier, rows=deleted))
     return MySQLDryRun(
         decision=decision,
-        tier=escalate(static, changed_rows=changed, table_rows=rows),
+        tier=tier,
         changes=changes,
         cascade_tables=cascade,
         writable=writable_set,

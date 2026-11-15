@@ -18,8 +18,9 @@
 5. Row counts are cross-checked against the log: a table whose count moved by more or less
    than its logged inserts and deletes means a change was not recorded (INSERT OR REPLACE
    is one known cause, slice 0.2), and the statement is refused.
-6. The tier is escalated if the statement changes more than 20 rows or more than half the
-   target table, and deletes are counted against the session's hourly delete budget.
+6. The tier is escalated if the statement changes more than 20 rows in all tables together
+   (cascades included) or more than half of any table, and deletes are counted against the
+   session's hourly delete budget.
 
 The original file is never written: everything happens in a rolled-back transaction and the
 logging objects live in the connection's temp schema.
@@ -40,7 +41,7 @@ from nl2sql import gate
 from nl2sql.executor.db_state import SchemaEntry, snapshot_connection
 from nl2sql.executor.sqlite_auth import ENGINE_LIMITS, foreign_key_neighbours, policy_for
 from nl2sql.executor.sqlite_read import schema_of
-from nl2sql.executor.tiers import DeleteBudget, Tier, assign_tier, escalate
+from nl2sql.executor.tiers import DeleteBudget, Tier, assign_tier, escalate_tables
 
 LOG_TABLE = "_chg"
 _CASCADING = {"CASCADE", "SET NULL", "SET DEFAULT"}
@@ -386,10 +387,8 @@ def _escalated(
     counts_before: dict[str, int],
     budget: DeleteBudget | None,
 ) -> Tier:
-    targets = {t.lower() for t in decision.tables_written}
-    changed = sum(1 for c in changes if c.table.lower() in targets and c.op in ("U", "D"))
-    table_rows = sum(counts_before.get(t, 0) for t in targets)
-    tier = escalate(static, changed_rows=changed, table_rows=table_rows)
+    changed = Counter(c.table.lower() for c in changes if c.op in ("U", "D"))
+    tier = escalate_tables(static, changed=changed, table_rows=counts_before)
     deleted = sum(1 for c in changes if c.op == "D")
     if budget is not None and deleted:
         tier = max(tier, budget.tier_for_delete(tier, rows=deleted))
