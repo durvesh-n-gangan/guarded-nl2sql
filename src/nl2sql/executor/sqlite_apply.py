@@ -112,8 +112,17 @@ def _fingerprint(con: sqlite3.Connection) -> str:
     return digest.hexdigest()
 
 
-def _signature(changes: tuple[RowChange, ...]) -> Counter[tuple[object, ...]]:
-    return Counter((c.table.lower(), c.op, c.old_exact, c.new_exact) for c in changes)
+def _signature(
+    changes: tuple[RowChange, ...], exact_tables: frozenset[str]
+) -> Counter[tuple[object, ...]]:
+    """Exact rows for the tables the statement and its cascades change; for rows written by
+    approved triggers only table, operation and count (a trigger may stamp the time)."""
+    return Counter(
+        (c.table.lower(), c.op, c.old_exact, c.new_exact)
+        if c.table.lower() in exact_tables
+        else (c.table.lower(), c.op)
+        for c in changes
+    )
 
 
 def _backup(db_path: Path, folder: Path) -> Path:
@@ -152,8 +161,9 @@ def apply(
     # Never trust the preview object (it may have crossed a trust boundary): derive it again
     # and refuse if it differs; the tier is the higher of the two (slice 2.5 review).
     fresh = dry_run(db_path, preview.decision.sql, approved_triggers=approved, budget=budget)
+    exact = fresh.decision.tables_written | fresh.cascade_tables
     if (
-        _signature(fresh.changes) != _signature(preview.changes)
+        _signature(fresh.changes, exact) != _signature(preview.changes, exact)
         or fresh.schema_changes != preview.schema_changes
         or fresh.writable != preview.writable
     ):
@@ -211,7 +221,7 @@ def apply(
             if current.schema_action == "alter_table":
                 schema_changes = _as_rename(schema_changes)
             if (
-                _signature(changes) != _signature(preview.changes)
+                _signature(changes, exact) != _signature(preview.changes, exact)
                 or schema_changes != preview.schema_changes
             ):
                 raise DataMoved("the data changed since the preview; nothing was changed")
