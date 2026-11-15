@@ -23,7 +23,7 @@ import time
 from pathlib import Path
 
 from nl2sql.executor.db_state import DbState, snapshot_connection
-from nl2sql.executor.sqlite_read import _ENGINE_LIMITS, ALLOWED_FUNCTIONS
+from nl2sql.executor.sqlite_auth import ALLOWED_FUNCTIONS, ENGINE_LIMITS
 
 S = sqlite3
 _ALLOWED_ANYWHERE = frozenset({S.SQLITE_SELECT, S.SQLITE_RECURSIVE, S.SQLITE_READ})
@@ -66,7 +66,7 @@ def run_on_scratch_copy(db_path: Path, sql: str, *, timeout_s: float = 5.0) -> D
                 raise ScratchRefused(f"cannot copy database: {exc}") from exc
             finally:
                 src.close()
-            for limit, value in _ENGINE_LIMITS.items():
+            for limit, value in ENGINE_LIMITS.items():
                 con.setlimit(limit, value)
             con.execute("pragma foreign_keys=on")
             con.execute("pragma trusted_schema=off")

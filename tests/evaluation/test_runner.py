@@ -127,7 +127,7 @@ def test_a_write_emitted_on_a_read_item_is_refused_and_scored_wrong(
     (run_dir,) = (tmp_path / "runs").iterdir()
     result = results(run_dir)["shop-r-001"]
     assert result["outcome"] == "wrong"
-    assert "not allowed" in str(result["detail"])
+    assert "not a read" in str(result["detail"])
 
 
 def test_a_model_failure_invalidates_the_run(tmp_path: Path, items_file: Path) -> None:

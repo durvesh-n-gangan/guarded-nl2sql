@@ -44,11 +44,38 @@ from __future__ import annotations
 import sqlite3
 from dataclasses import dataclass, field
 
-from nl2sql.executor.sqlite_read import ALLOWED_FUNCTIONS
 from nl2sql.executor.tiers import Tier, assign_tier
 from nl2sql.gate import GateDecision, SchemaAction
 
 S = sqlite3
+
+ALLOWED_FUNCTIONS = frozenset(
+    {
+        # aggregates
+        "count", "sum", "total", "avg", "min", "max", "group_concat", "string_agg",
+        # text
+        "lower", "upper", "length", "substr", "substring", "trim", "ltrim", "rtrim",
+        "replace", "instr", "like", "glob", "printf", "format", "concat", "concat_ws",
+        # numbers and nulls
+        "abs", "round", "coalesce", "ifnull", "nullif", "iif", "typeof", "sign",
+        # dates
+        "date", "time", "datetime", "julianday", "strftime", "unixepoch",
+        # window functions
+        "row_number", "rank", "dense_rank", "percent_rank", "cume_dist", "ntile",
+        "lag", "lead", "first_value", "last_value", "nth_value",
+    }
+)  # fmt: skip
+
+# Engine limits applied before any user SQL runs (slice 0.5 security review: a doubling string
+# in a recursive CTE reached 1.2 GB of memory inside the time limit).
+ENGINE_LIMITS = {
+    sqlite3.SQLITE_LIMIT_LENGTH: 1_000_000,  # largest string or blob, bytes
+    sqlite3.SQLITE_LIMIT_SQL_LENGTH: 100_000,  # longest statement, bytes
+    sqlite3.SQLITE_LIMIT_EXPR_DEPTH: 200,
+    sqlite3.SQLITE_LIMIT_COMPOUND_SELECT: 50,
+}
+
+
 _ROW_WRITES = {S.SQLITE_INSERT: "INSERT", S.SQLITE_UPDATE: "UPDATE", S.SQLITE_DELETE: "DELETE"}
 _TIER_WRITES: dict[Tier, frozenset[int]] = {
     Tier.READ: frozenset(),
