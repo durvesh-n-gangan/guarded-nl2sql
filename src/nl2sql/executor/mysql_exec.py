@@ -1,0 +1,302 @@
+"""MySQL backend (PLAN.md §4.5b, measured in phase 0 slice 0.4): read path and DML dry run.
+
+Layers mirror the SQLite executor, with MySQL's own boundary:
+
+- the schema (tables, indexes, primary keys, foreign keys, triggers) is read from
+  information_schema for the one target database;
+- the gate (``nl2sql.gate``, MySQL dialect) checks the statement first; it rejects executable
+  comments, qualified names (tier accounts can see every ``nl2sql_*`` database),
+  information_schema, CREATE/DROP DATABASE and everything else measured in slice 0.4;
+- the statement runs as the account of its tier (read, add, change, ddl), which holds only
+  that tier's grants: the engine boundary if the gate is wrong;
+- reads: ``MAX_EXECUTION_TIME`` and an N+1 row cap. Writes: a client-side deadline that
+  kills the query from a second connection, because MAX_EXECUTION_TIME does not cover
+  writes (slice 0.4).
+
+Dry run of row changes: MySQL triggers run with their definer's rights and are not limited
+by the tier's grants (slice 0.4), so every trigger on a table the statement can reach must be
+approved first. Foreign-key cascades fire no triggers in MySQL, so changes are found by
+snapshotting every reachable table (target, cascade children, approved triggers' targets)
+before and after inside the transaction, which is always rolled back. Schema changes commit
+implicitly in MySQL and are previewed on a scratch copy (slice 2.8b).
+"""
+
+from __future__ import annotations
+
+import re
+import threading
+from collections import Counter
+from dataclasses import dataclass
+
+import pymysql  # type: ignore[import-untyped]
+
+from nl2sql import gate
+from nl2sql.executor.sqlite_read import ReadResult
+from nl2sql.executor.tiers import Tier, assign_tier, escalate
+from nl2sql.mysql_setup import connect
+
+_TIER_ACCOUNT = {Tier.READ: "read", Tier.ADD: "add", Tier.CHANGE: "change", Tier.DESTRUCTIVE: "ddl"}
+_TRIGGER_WRITE = re.compile(
+    r"\b(?:insert\s+(?:ignore\s+)?into|update|delete\s+from)\s+`?(\w+)`?", re.IGNORECASE
+)
+
+
+class MySQLRefused(Exception):
+    """The statement was refused, stopped or failed; nothing changed. The message says why."""
+
+
+@dataclass(frozen=True)
+class MySQLChange:
+    table: str
+    op: str  # I, U or D
+    old: tuple[str, ...] | None
+    new: tuple[str, ...] | None
+
+
+@dataclass(frozen=True)
+class MySQLDryRun:
+    decision: gate.GateDecision
+    tier: Tier
+    changes: tuple[MySQLChange, ...]
+    cascade_tables: frozenset[str]
+    writable: frozenset[str]
+
+
+def connect_tier(
+    account: str, env: dict[str, str], database: str
+) -> pymysql.connections.Connection:
+    return connect(account, env, database)
+
+
+@dataclass(frozen=True)
+class _Schema:
+    gate: gate.Schema
+    fks: tuple[tuple[str, str, str], ...]  # (child, parent, delete rule)
+    triggers: dict[str, tuple[str, str]]  # name -> (table, action statement)
+
+
+def _schema(env: dict[str, str], database: str) -> _Schema:
+    # Read as admin: MySQL hides triggers in information_schema from accounts without the
+    # TRIGGER privilege, so the read account would see none and an unapproved trigger would
+    # run unnoticed (slice 2.8a). Admin runs only these fixed queries, never model SQL.
+    con = connect("admin", env, database)
+    try:
+        with con.cursor() as cur:
+            cur.execute(
+                "select lower(table_name) from information_schema.tables "
+                "where table_schema = %s and table_type = 'BASE TABLE'",
+                (database,),
+            )
+            tables = frozenset(r[0] for r in cur.fetchall())
+            cur.execute(
+                "select lower(table_name), lower(column_name), seq_in_index, lower(index_name) "
+                "from information_schema.statistics where table_schema = %s",
+                (database,),
+            )
+            keys: dict[str, list[tuple[int, str]]] = {}
+            indexes: dict[str, str] = {}
+            for table, column, seq, index in cur.fetchall():
+                if index == "primary":
+                    keys.setdefault(table, []).append((int(seq), column))
+                else:
+                    indexes[index] = table
+            cur.execute(
+                "select lower(table_name), lower(referenced_table_name), delete_rule "
+                "from information_schema.referential_constraints where constraint_schema = %s",
+                (database,),
+            )
+            fks = tuple((c, p, str(r).upper()) for c, p, r in cur.fetchall())
+            cur.execute(
+                "select lower(trigger_name), lower(event_object_table), action_statement "
+                "from information_schema.triggers where trigger_schema = %s",
+                (database,),
+            )
+            triggers = {n: (t, str(s)) for n, t, s in cur.fetchall()}
+    finally:
+        con.close()
+    schema = gate.Schema(
+        tables=tables,
+        indexes=indexes,
+        keys={t: tuple(c for _, c in sorted(cols)) for t, cols in keys.items()},
+    )
+    return _Schema(gate=schema, fks=fks, triggers=triggers)
+
+
+def _check(env: dict[str, str], database: str, sql: str) -> tuple[_Schema, gate.GateDecision]:
+    schema = _schema(env, database)
+    try:
+        return schema, gate.check(sql, schema.gate, dialect="mysql")
+    except gate.GateRejected as exc:
+        raise MySQLRefused(exc.reason) from exc
+
+
+def run_read_mysql(
+    env: dict[str, str], database: str, sql: str, *, max_rows: int = 1000, timeout_s: float = 5.0
+) -> ReadResult:
+    _, decision = _check(env, database, sql)
+    if decision.kind != "read":
+        raise MySQLRefused(f"not a read: a {decision.kind} needs tier {assign_tier(decision).name}")
+    con = connect("read", env, database)
+    try:
+        with con.cursor() as cur:
+            cur.execute("set session max_execution_time = %s", (int(timeout_s * 1000),))
+            try:
+                cur.execute(decision.sql)
+                fetched = cur.fetchmany(max_rows + 1)
+            except pymysql.err.MySQLError as exc:
+                raise MySQLRefused(str(exc.args[-1]) if exc.args else str(exc)) from exc
+            columns = tuple(str(d[0]) for d in (cur.description or ()))
+        con.rollback()
+    finally:
+        con.close()
+    return ReadResult(
+        columns=columns,
+        rows=tuple(tuple(r) for r in fetched[:max_rows]),
+        truncated=len(fetched) > max_rows,
+    )
+
+
+def _run_with_deadline(
+    env: dict[str, str], con: pymysql.connections.Connection, sql: str, timeout_s: float
+) -> None:
+    """Run ``sql``; kill it from an admin connection if it outlives ``timeout_s``."""
+    killed = threading.Event()
+    finished = False
+    lock = threading.Lock()
+    thread_id = con.thread_id()
+
+    def kill() -> None:
+        with lock:
+            if finished:
+                return
+            killed.set()
+        try:
+            admin = connect("admin", env)
+            try:
+                with admin.cursor() as cur:
+                    cur.execute(f"kill query {int(thread_id)}")
+            finally:
+                admin.close()
+        except pymysql.err.MySQLError:
+            pass  # the query finished in the meantime; the flag above still decides
+
+    timer = threading.Timer(timeout_s, kill)
+    timer.daemon = True
+    timer.start()
+    try:
+        with con.cursor() as cur:
+            cur.execute(sql)
+    except pymysql.err.MySQLError as exc:
+        if killed.is_set():
+            raise MySQLRefused(f"time limit of {timeout_s:g}s exceeded") from exc
+        raise MySQLRefused(str(exc.args[-1]) if exc.args else str(exc)) from exc
+    finally:
+        with lock:
+            finished = True
+        timer.cancel()
+        timer.join()
+    if killed.is_set():
+        raise MySQLRefused(f"time limit of {timeout_s:g}s exceeded")
+
+
+def _cascade_children(schema: _Schema, tables: frozenset[str]) -> frozenset[str]:
+    reached: set[str] = set()
+    frontier = set(tables)
+    while frontier:
+        nxt = {
+            c for c, p, rule in schema.fks
+            if p in frontier and rule in ("CASCADE", "SET NULL") and c not in reached | tables
+        }  # fmt: skip
+        reached |= nxt
+        frontier = nxt
+    return frozenset(reached)
+
+
+def _snapshot(
+    con: pymysql.connections.Connection, tables: frozenset[str]
+) -> dict[str, Counter[tuple[str, ...]]]:
+    out: dict[str, Counter[tuple[str, ...]]] = {}
+    with con.cursor() as cur:
+        for table in sorted(tables):
+            cur.execute(f"select * from `{table}`")  # noqa: S608 - names from information_schema
+            out[table] = Counter(tuple(repr(v) for v in row) for row in cur.fetchall())
+    return out
+
+
+def _diff(
+    before: dict[str, Counter[tuple[str, ...]]],
+    after: dict[str, Counter[tuple[str, ...]]],
+    keys: dict[str, tuple[int, ...]],
+) -> tuple[MySQLChange, ...]:
+    changes: list[MySQLChange] = []
+    for table in sorted(before):
+        removed = list((before[table] - after[table]).elements())
+        added = list((after[table] - before[table]).elements())
+        positions = keys.get(table, ())
+        by_key = {tuple(r[i] for i in positions): r for r in added} if positions else {}
+        for row in removed:
+            key = tuple(row[i] for i in positions)
+            if positions and key in by_key:
+                changes.append(MySQLChange(table, "U", row, by_key.pop(key)))
+            else:
+                changes.append(MySQLChange(table, "D", row, None))
+        remaining = list(by_key.values()) if positions else added
+        changes.extend(MySQLChange(table, "I", None, row) for row in remaining)
+    return tuple(changes)
+
+
+def dry_run_mysql(
+    env: dict[str, str],
+    database: str,
+    sql: str,
+    *,
+    approved_triggers: frozenset[str] = frozenset(),
+    timeout_s: float = 5.0,
+) -> MySQLDryRun:
+    schema, decision = _check(env, database, sql)
+    if decision.kind == "read":
+        raise MySQLRefused("this is a read; it runs on the read path, not as a write")
+    if decision.kind == "schema" or decision.schema_action == "truncate":
+        raise MySQLRefused(
+            "schema changes commit implicitly in MySQL; preview them on a scratch copy"
+        )
+    static = assign_tier(decision)
+    cascade = _cascade_children(schema, decision.tables_written)
+    reach = decision.tables_written | cascade
+    approved = frozenset(t.lower() for t in approved_triggers)
+    trigger_targets: set[str] = set()
+    for name, (table, action) in sorted(schema.triggers.items()):
+        if table in reach:
+            if name not in approved:
+                raise MySQLRefused(
+                    f"the statement can fire trigger {name}, which runs with its owner's rights; "
+                    "approve it to continue"
+                )
+            trigger_targets.update(m.group(1).lower() for m in _TRIGGER_WRITE.finditer(action))
+    writable = reach | (frozenset(trigger_targets) & schema.gate.tables)
+    columns: dict[str, tuple[int, ...]] = {}
+    con = connect(_TIER_ACCOUNT[static], env, database)
+    try:
+        with con.cursor() as cur:
+            for table in writable:
+                cur.execute(f"select * from `{table}` limit 0")  # noqa: S608
+                names = [str(d[0]).lower() for d in cur.description or ()]
+                columns[table] = tuple(names.index(k) for k in schema.gate.keys.get(table, ()))
+        con.begin()
+        before = _snapshot(con, writable)
+        _run_with_deadline(env, con, decision.sql, timeout_s)
+        after = _snapshot(con, writable)
+    finally:
+        con.rollback()
+        con.close()
+    changes = _diff(before, after, columns)
+    targets = decision.tables_written
+    changed = sum(1 for c in changes if c.table in targets and c.op in ("U", "D"))
+    rows = sum(sum(before[t].values()) for t in targets if t in before)
+    return MySQLDryRun(
+        decision=decision,
+        tier=escalate(static, changed_rows=changed, table_rows=rows),
+        changes=changes,
+        cascade_tables=cascade,
+        writable=writable,
+    )
