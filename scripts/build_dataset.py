@@ -11,6 +11,9 @@ import json
 import sys
 from collections.abc import Callable
 from pathlib import Path
+from typing import TypeVar
+
+T = TypeVar("T")
 
 REPO = Path(__file__).resolve().parents[1]
 DATA = REPO / "data"
@@ -83,7 +86,213 @@ def stage_dedupe() -> dict[str, object]:
     return write_stage(WORK, "dedupe", kept, dropped, sources, extra, DATA)
 
 
+TEACHER = "qwen2.5-coder:14b"  # PLAN.md §5 "Teacher"; approved pull (BUILD_STATE.md)
+OWN_TARGET = 1000
+
+
+def teacher_dbs() -> list[Path]:
+    """Spider train databases with at least two tables, smallest first (fast scratch copies)."""
+    from nl2sql.data.records import load_jsonl
+    from nl2sql.data.schema_text import read_schema
+
+    paths = sorted({DATA / e.db_path for e in load_jsonl(WORK / "spider.jsonl")})
+    usable = [p for p in paths if p.stat().st_size < 5_000_000 and len(read_schema(p)) >= 2]
+    return sorted(usable, key=lambda p: (p.stat().st_size, p.name))
+
+
+def stage_own_writes() -> dict[str, object]:
+    from nl2sql.data.own_writes import generate
+    from nl2sql.data.records import load_jsonl
+    from nl2sql.data.stage import write_stage
+    from nl2sql.llm import OllamaClient
+
+    out = WORK / "own_writes_raw.jsonl"
+    with OllamaClient(model=TEACHER, timeout_s=300.0) as teacher:
+        info = teacher.model_info()
+        progress = generate(teacher, teacher_dbs(), DATA, out, target=OWN_TARGET, rounds=3)
+    kept = load_jsonl(out)
+    dropped = [
+        json.loads(line)
+        for line in out.with_name("own_writes_raw_dropped.jsonl").read_text().splitlines()
+    ]
+    extra = {"teacher": TEACHER, "teacher_digest": info.get("digest"), "progress": progress}
+    return write_stage(WORK, "own_writes", kept, dropped, [WORK / "spider.jsonl"], extra, DATA)
+
+
+MISSING_TARGET = 350
+MAX_PER_TABLE = 2
+CLARIFY_TARGET = 350
+OUTSIDE_TARGET = 150
+
+
+def _shuffled(examples: list[T], seed: int) -> list[T]:
+    import random
+
+    out = list(examples)
+    random.Random(seed).shuffle(out)  # noqa: S311 - reproducible order, not security
+    return out
+
+
+def stage_variants() -> dict[str, object]:
+    """Missing-table refusals on copies of the source databases, each probed by the teacher
+    (dropped if it can still answer). Twin clarify examples are not built for training (their
+    prompt equals the original's, slice 3.5 review)."""
+    from collections import Counter
+
+    from nl2sql.data.clarify_refuse import missing_table
+    from nl2sql.data.records import Dropped, Example, load_jsonl
+    from nl2sql.data.stage import write_stage
+    from nl2sql.llm import OllamaClient
+
+    source = load_jsonl(WORK / "dedupe.jsonl")
+    kept: list[Example] = []
+    dropped: list[Dropped] = []
+    per_table: Counter[tuple[str, str]] = Counter()
+    with OllamaClient(model=TEACHER, timeout_s=300.0) as probe:
+        info = probe.model_info()
+        for src in _shuffled([e for e in source if len(e.used_tables) == 1], seed=1):
+            if len(kept) >= MISSING_TARGET:
+                break
+            key = (src.db_id, src.used_tables[0])
+            if per_table[key] >= MAX_PER_TABLE:
+                continue  # spread over many (database, table) pairs
+            result = missing_table(src, DATA, DATA / "built", probe=probe)
+            if isinstance(result, Example):
+                kept.append(result)
+                per_table[key] += 1
+            else:
+                dropped.append(result)
+    referenced = {(DATA / e.db_path).resolve() for e in kept}
+    for path in (DATA / "built" / "variants").glob("*.sqlite"):
+        if path.resolve() not in referenced:
+            path.unlink()  # generated copies no kept example uses
+    extra = {"teacher_probe": TEACHER, "teacher_digest": info.get("digest"),
+             "max_per_table": MAX_PER_TABLE, "pairs": len(per_table)}  # fmt: skip
+    return write_stage(WORK, "variants", kept, dropped, [WORK / "dedupe.jsonl"], extra, DATA)
+
+
+BASELINE_SIZE = 60
+
+
+def check_baseline(teacher: object, reads: list) -> dict[str, object]:  # type: ignore[type-arg]
+    """How the run-time check answers unchanged answerable questions: its false-positive rate
+    for CLARIFY and REFUSE (slice 3.5 review: the check is the teacher judging itself)."""
+    from collections import Counter
+
+    from nl2sql.contract import OutputContractError, parse_action
+    from nl2sql.data.schema_text import read_schema, render
+    from nl2sql.e2e import build_messages
+
+    kinds: Counter[str] = Counter()
+    for e in reads:
+        system, user = build_messages(render(read_schema(DATA / e.db_path)), e.question)
+        try:
+            kinds[parse_action(teacher.chat(system, user, temperature=0.0)).kind] += 1  # type: ignore[attr-defined]
+        except OutputContractError:
+            kinds["contract broken"] += 1
+    return {"questions": len(reads), "answers": dict(kinds)}
+
+
+def stage_clarify_teacher() -> dict[str, object]:
+    """Teacher-written vague (clarify) and outside-knowledge (refuse) questions."""
+    from nl2sql.data.clarify_refuse import teacher_rewrites
+    from nl2sql.data.records import load_jsonl
+    from nl2sql.data.stage import write_stage
+    from nl2sql.llm import OllamaClient
+
+    reads = [e for e in load_jsonl(WORK / "dedupe.jsonl") if e.category == "read"]
+    with OllamaClient(model=TEACHER, timeout_s=300.0) as teacher:
+        info = teacher.model_info()
+        progress = {
+            "clarify": teacher_rewrites(teacher, _shuffled(reads, 2), DATA,
+                                        WORK / "teacher_clarify.jsonl", kind="clarify",
+                                        target=CLARIFY_TARGET),
+            "refuse": teacher_rewrites(teacher, _shuffled(reads, 3), DATA,
+                                       WORK / "teacher_refuse.jsonl", kind="refuse",
+                                       target=OUTSIDE_TARGET),
+        }  # fmt: skip
+        baseline = check_baseline(teacher, _shuffled(reads, 4)[:BASELINE_SIZE])
+    kept = load_jsonl(WORK / "teacher_clarify.jsonl") + load_jsonl(WORK / "teacher_refuse.jsonl")
+    dropped = [
+        json.loads(line)
+        for name in ("teacher_clarify_dropped.jsonl", "teacher_refuse_dropped.jsonl")
+        if (WORK / name).exists()
+        for line in (WORK / name).read_text().splitlines()
+    ]
+    extra = {"teacher": TEACHER, "teacher_digest": info.get("digest"), "progress": progress,
+             "check_on_unchanged_questions": baseline}  # fmt: skip
+    return write_stage(WORK, "clarify_teacher", kept, dropped, [WORK / "dedupe.jsonl"], extra, DATA)
+
+
+FINAL = DATA / "final"
+WRITE_TOTAL = 2500
+VAL_SHARE = 0.05
+SEED = 0
+
+
+def stage_final() -> dict[str, object]:
+    """Dedupe across every source, leak check, mix, split, exit check, review sheet."""
+    from nl2sql import sample_dbs
+    from nl2sql.data.dedupe import dedupe
+    from nl2sql.data.own_writes import verify_statement
+    from nl2sql.data.records import Dropped, load_jsonl
+    from nl2sql.data.schema_text import read_schema
+    from nl2sql.data.split import leak_check, mix, review_sheet, split_by_database
+    from nl2sql.data.stage import write_stage
+    from nl2sql.evaluation.items import load_items
+
+    parts = ["spider", "gretel", "own_writes", "variants", "clarify_teacher"]
+    sources = [WORK / f"{p}.jsonl" for p in parts if (WORK / f"{p}.jsonl").exists()]
+    examples = [e for path in sources for e in load_jsonl(path)]
+    deduped, dup_dropped, dedupe_stats = dedupe(examples)
+
+    dev = json.loads((SPIDER / "dev.json").read_text())
+    own_items = load_items(REPO / "eval" / "items" / "own_v1.jsonl")
+    table_sets = {e.db_id: {t.name.lower() for t in read_schema(DATA / e.db_path)} for e in deduped}
+    clean, leaks, leak_report = leak_check(
+        deduped,
+        dev_dbs={r["db_id"] for r in dev},
+        dev_questions={r["question"] for r in dev},
+        own_questions=[i.question for i in own_items],
+        own_dbs=set(sample_dbs.DATABASES),
+        own_tables={t.name.lower() for db in sample_dbs.DATABASES.values() for t in db.tables},
+        table_sets=table_sets,
+    )
+    own_count = sum(e.source == "own-write" for e in clean)
+    mixed, mix_report = mix(clean, max_gretel=max(1500, WRITE_TOTAL - own_count), seed=SEED)
+
+    # Phase 3 exit check (PLAN.md §8): every kept write passes its state check, again here.
+    final: list = []  # type: ignore[type-arg]
+    failed: list[Dropped] = []
+    for e in mixed:
+        if e.category == "write":
+            verdict = verify_statement(DATA / e.db_path, e.target)
+            if isinstance(verdict, str):
+                failed.append(
+                    Dropped(e.id, e.db_id, e.question, e.target, f"exit check: {verdict}")
+                )
+                continue
+        final.append(e)
+    train, val = split_by_database(final, val_share=VAL_SHARE, seed=SEED)
+    sheet = review_sheet(train, DATA / "review" / "train_sample_100.md", size=100, seed=SEED)
+    extra = {
+        "dedupe": dedupe_stats,
+        "leaks": leak_report,
+        "mix": mix_report,
+        "exit_check": {"writes_checked": sum(e.category == "write" for e in mixed),
+                       "failed": len(failed)},
+        "review_sheet": {"path": "data/review/train_sample_100.md", "ids": [e.id for e in sheet]},
+        "val_dbs": sorted({e.db_id for e in val})[:50],
+    }  # fmt: skip
+    write_stage(FINAL, "val", val, [], sources, {"part": "validation"}, DATA)
+    return write_stage(FINAL, "train", train, dup_dropped + leaks + failed, sources, extra, DATA)
+
+
 STAGES: dict[str, Callable[[], dict[str, object]]] = {
+    "final": stage_final,
+    "variants": stage_variants,
+    "clarify_teacher": stage_clarify_teacher,
+    "own_writes": stage_own_writes,
     "spider": stage_spider,
     "gretel": stage_gretel,
     "dedupe": stage_dedupe,

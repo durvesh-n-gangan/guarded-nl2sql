@@ -12,6 +12,8 @@ LOG="$1"
 NIGHT_PID="$2"
 STOP_GB="${STOP_GB:-22.5}"
 RESUME_GB="${RESUME_GB:-20.0}"
+# What to stop at the limit (phase 3 adds the dataset generator; default unchanged).
+PATTERN="${GUARD_PATTERN:-nl2sql.evaluation.runner}"
 PAUSE="runs/.memory_pause"
 STOPPED="runs/.memory_stopped"
 
@@ -35,7 +37,7 @@ while kill -0 "$NIGHT_PID" 2>/dev/null; do
     if [ ! -e "$PAUSE" ] && above "$now" "$STOP_GB"; then
         touch "$PAUSE" "$STOPPED"
         say "memory used ${now} GB >= ${STOP_GB} GB: stopping the run and unloading models"
-        pkill -f "nl2sql.evaluation.runner" 2>/dev/null
+        pkill -f "$PATTERN" 2>/dev/null
         for model in $(ollama ps 2>/dev/null | awk 'NR > 1 { print $1 }'); do
             ollama stop "$model" >> "$LOG" 2>&1
         done

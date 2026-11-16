@@ -34,6 +34,9 @@
 .env.*
 !.env.example
 
+# Run logs and run outputs (results are reported from them by scripts)
+/runs/
+
 # Claude session data
 .claude/session-data/
 
