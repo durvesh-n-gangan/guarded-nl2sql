@@ -44,6 +44,9 @@ s / item = mean seconds per item.
 - invalid, left out: `runs/20261115T231013Z-baseline-qwen3.5-4b-think-on` (qwen3.5:4b (thinking on)): shop-r-003: model server unreachable: timed out
 - invalid, left out: `runs/20261116T004020Z-baseline-qwen3.5-4b-think-on` (qwen3.5:4b (thinking on)): shop-r-003: model server unreachable: timed out
 - invalid, left out: `runs/20261116T044530Z-baseline-qwen3.5-4b-think-on` (qwen3.5:4b (thinking on)): shop-r-003: model server unreachable: timed out
+- invalid, left out: `runs/20261116T070504Z-baseline-qwen3.5-9b-think-on` (qwen3.5:9b (thinking on)): shop-w-003: model server unreachable: timed out; maker-w-003: model server unreachable: timed out
+- invalid, left out: `runs/20261116T075429Z-baseline-qwen3.5-9b-think-on` (qwen3.5:9b (thinking on)): shop-w-003: model server unreachable: timed out; clinic-w-001: model server unreachable: timed out; clinic-w-004: model server unreachable: timed out; maker-w-003: model server unreachable: timed out
+- invalid, left out: `runs/20261116T085345Z-baseline-qwen3.5-9b-think-on` (qwen3.5:9b (thinking on)): shop-w-003: model server unreachable: timed out; clinic-w-001: model server unreachable: timed out; maker-w-003: model server unreachable: timed out
 - incomplete (stopped), left out: `runs/20261115T133014Z-baseline-qwen3-4b`
 - incomplete (stopped), left out: `runs/20261115T203351Z-baseline-qwen3-4b-think-off`
 - incomplete (stopped), left out: `runs/20261116T014111Z-baseline-qwen3-8b-think-on`
@@ -83,3 +86,6 @@ s / item = mean seconds per item.
 | `runs/20261116T062523Z-baseline-qwen3.5-9b-think-off` | True | d63f830f28d5 | 9ae72cb96549 | e8cd62a6ab0f | 080cea6 (True) |
 | `runs/20261116T062630Z-baseline-qwen3.5-9b-think-off` | True | d63f830f28d5 | 9ae72cb96549 | e8cd62a6ab0f | f61b71a (True) |
 | `runs/20261116T062732Z-baseline-qwen3.5-9b-think-off` | True | d63f830f28d5 | 9ae72cb96549 | e8cd62a6ab0f | f61b71a (True) |
+| `runs/20261116T070504Z-baseline-qwen3.5-9b-think-on` | False | d63f830f28d5 | 9ae72cb96549 | e8cd62a6ab0f | cc1150b (True) |
+| `runs/20261116T075429Z-baseline-qwen3.5-9b-think-on` | False | d63f830f28d5 | 9ae72cb96549 | e8cd62a6ab0f | 5f4f6e1 (True) |
+| `runs/20261116T085345Z-baseline-qwen3.5-9b-think-on` | False | d63f830f28d5 | 9ae72cb96549 | e8cd62a6ab0f | 5f4f6e1 (True) |

@@ -1,7 +1,8 @@
 #!/bin/bash
 # Arctic-Text2SQL-R1-7B reference runs (PLAN.md §4.2 "Reference baselines"; user approved the
 # 15.25 GB download on 16 Nov). Waits for the download (pid $1) and the qwen3.5:9b runs (pid $2),
-# imports models/Arctic-Text2SQL-R1-7B into Ollama as a 4-bit model with the chat TEMPLATE set
+# imports models/Arctic-Text2SQL-R1-7B into Ollama as a 4-bit MLX model (int4: this Ollama build
+# rejects q4_K_M for safetensors imports; it offers int4, int8, nvfp4, mxfp4, mxfp8) with the chat TEMPLATE set
 # explicitly (copied from qwen2.5-coder:7b, which uses the same chat template), then runs the
 # 60 items 3 times through scripts/after_night_non_qwen.sh (memory guard included).
 # The import is stopped if Memory Used reaches 22.5 GB and retried once memory is below 20 GB.
@@ -35,8 +36,8 @@ if ! ollama list | awk '{print $1}' | grep -qx "$NAME"; then
         echo 'PARAMETER stop "<|im_end|>"'
     } > "$SRC.Modelfile"
     for attempt in 1 2 3; do
-        say "importing as $NAME with q4_K_M (attempt $attempt; memory $(used_gb) GB)"
-        ollama create "$NAME" -f "$SRC.Modelfile" --quantize q4_K_M >> "$LOG" 2>&1 &
+        say "importing as $NAME with int4 (attempt $attempt; memory $(used_gb) GB)"
+        ollama create "$NAME" -f "$SRC.Modelfile" --quantize int4 >> "$LOG" 2>&1 &
         CREATE=$!
         stopped=0
         while kill -0 "$CREATE" 2>/dev/null; do
