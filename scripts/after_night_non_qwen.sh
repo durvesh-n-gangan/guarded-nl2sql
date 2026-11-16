@@ -7,7 +7,7 @@ set -u
 cd "$(dirname "$0")/.." || exit 1
 NIGHT_PID="$1"; LOG="$2"
 ITEMS="eval/items/own_v1.jsonl"; PAUSE="runs/.memory_pause"; STOPPED="runs/.memory_stopped"
-MODELS="granite4.1:8b gemma3:4b phi4-mini:3.8b"
+MODELS="${MODELS:-granite4.1:8b gemma3:4b phi4-mini:3.8b}"  # MODELS=... runs others (Arctic, 16 Nov)
 say() { echo "$(date '+%Y-%m-%d %H:%M:%S') $*" >> "$LOG"; }
 while kill -0 "$NIGHT_PID" 2>/dev/null; do sleep 30; done
 say "non-Qwen comparison starting (pid $$)"
