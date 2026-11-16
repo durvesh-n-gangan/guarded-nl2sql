@@ -78,7 +78,10 @@ for model in $MODELS; do
 done
 
 for model in $MODELS; do for seed in 0 1 2; do run "$model" off "$seed"; done; done
-for model in $MODELS; do run "$model" on 0; done
-for seed in 1 2; do for model in $MODELS; do run "$model" on "$seed"; done; done
+# THINK_ON=0 runs thinking off only (qwen3.5:9b, user's request 16 Nov).
+if [ "${THINK_ON:-1}" = 1 ]; then
+    for model in $MODELS; do run "$model" on 0; done
+    for seed in 1 2; do for model in $MODELS; do run "$model" on "$seed"; done; done
+fi
 
 say "night run finished"
