@@ -33,7 +33,61 @@ def stage_spider() -> dict[str, object]:
     return write_stage(WORK, "spider", kept, dropped, inputs, {"read_limits": limits}, DATA)
 
 
-STAGES: dict[str, Callable[[], dict[str, object]]] = {"spider": stage_spider}
+GRETEL = RAW / "gretel"
+GRETEL_FILES = {"train": "synthetic_text_to_sql_train.snappy.parquet",
+                "test": "synthetic_text_to_sql_test.snappy.parquet"}  # fmt: skip
+
+
+def stage_gretel() -> dict[str, object]:
+    import pyarrow.parquet as pq
+
+    from nl2sql.data.gretel import WRITE_TASKS, convert_row
+    from nl2sql.data.records import Dropped, Example
+    from nl2sql.data.stage import write_stage
+
+    kept: list[Example] = []
+    dropped: list[Dropped] = []
+    rows_total = reads_skipped = 0
+    for split, name in GRETEL_FILES.items():
+        for row in pq.read_table(GRETEL / name).to_pylist():
+            rows_total += 1
+            if row["sql_task_type"] not in WRITE_TASKS:
+                reads_skipped += 1  # reads come from Spider (PLAN.md §5); not drops
+                continue
+            result = convert_row(row, split, DATA, DATA / "built")
+            if isinstance(result, Example):
+                kept.append(result)
+            else:
+                dropped.append(result)
+    inputs = [GRETEL / n for n in GRETEL_FILES.values()]
+    extra = {
+        "rows_total": rows_total,
+        "reads_skipped": reads_skipped,
+        "names_table": sum(bool(e.meta["names_table"]) for e in kept),
+        "no_where_update_or_delete": sum(
+            e.write_kind in ("update", "delete") and not e.meta["has_where"] for e in kept
+        ),
+    }
+    return write_stage(WORK, "gretel", kept, dropped, inputs, extra, DATA)
+
+
+def stage_dedupe() -> dict[str, object]:
+    """Spider reads first, then Gretel writes: the first of a duplicate group is kept."""
+    from nl2sql.data.dedupe import dedupe
+    from nl2sql.data.records import load_jsonl
+    from nl2sql.data.stage import write_stage
+
+    sources = [WORK / "spider.jsonl", WORK / "gretel.jsonl"]
+    examples = [e for path in sources for e in load_jsonl(path)]
+    kept, dropped, extra = dedupe(examples)
+    return write_stage(WORK, "dedupe", kept, dropped, sources, extra, DATA)
+
+
+STAGES: dict[str, Callable[[], dict[str, object]]] = {
+    "spider": stage_spider,
+    "gretel": stage_gretel,
+    "dedupe": stage_dedupe,
+}
 
 
 def main(argv: list[str] | None = None) -> int:
