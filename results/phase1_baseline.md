@@ -15,6 +15,7 @@ s / item = mean seconds per item.
 | qwen3:4b (thinking off) | 3 | 28.7 | 12.0 | 19.3 | 12.7 | 2.0 | 12.0 | 0.76 | -2.74 | 36.8 |
 | qwen3:8b (thinking on) | 3 | 37.0 | 2.0 | 21.0 | 18.0 | 8.0 | 2.0 | 1.00 | -2.88 | 29.6 |
 | qwen3:8b (thinking off) | 3 | 31.0 | 8.0 | 21.0 | 13.0 | 5.0 | 8.0 | 1.00 | -2.98 | 1.4 |
+| qwen3.5:9b (thinking off) | 3 | 27.7 | 11.7 | 20.7 | 16.7 | 4.0 | 10.7 | 1.00 | -2.98 | 1.1 |
 | qwen2.5-coder:7b (thinking default) | 3 | 36.0 | 1.0 | 23.0 | 21.0 | 7.0 | 1.0 | 1.00 | -3.23 | 1.2 |
 | qwen3.5:4b (thinking off) | 3 | 29.3 | 6.0 | 24.7 | 20.0 | 9.0 | 0.0 | 0.96 | -3.62 | 1.1 |
 | qwen2.5-coder:3b (thinking default) | 3 | 28.0 | 4.0 | 28.0 | 19.0 | 6.0 | 1.0 | 0.92 | -4.20 | 0.5 |
@@ -28,6 +29,7 @@ s / item = mean seconds per item.
 | qwen3:4b (thinking off) | 12.7/1.0/13.3 | 2.0/11.0/2.0 | 5.0/0.0/4.0 | 9.0/0.0/0.0 |
 | qwen3:8b (thinking on) | 18.0/1.0/8.0 | 8.0/1.0/6.0 | 3.0/0.0/6.0 | 8.0/0.0/1.0 |
 | qwen3:8b (thinking off) | 13.0/0.0/14.0 | 5.0/8.0/2.0 | 5.0/0.0/4.0 | 8.0/0.0/1.0 |
+| qwen3.5:9b (thinking off) | 16.7/0.0/10.3 | 4.0/10.7/0.3 | 1.0/0.0/8.0 | 6.0/1.0/2.0 |
 | qwen2.5-coder:7b (thinking default) | 21.0/0.0/6.0 | 7.0/1.0/7.0 | 1.0/0.0/8.0 | 7.0/0.0/2.0 |
 | qwen3.5:4b (thinking off) | 20.0/0.0/7.0 | 9.0/0.0/6.0 | 0.3/0.0/8.7 | 0.0/6.0/3.0 |
 | qwen2.5-coder:3b (thinking default) | 19.0/0.0/8.0 | 6.0/1.0/8.0 | 1.0/0.0/8.0 | 2.0/3.0/4.0 |
@@ -78,3 +80,6 @@ s / item = mean seconds per item.
 | `runs/20261116T010426Z-baseline-qwen3-4b-think-on` | True | 359d7dd4bcda | 9ae72cb96549 | e8cd62a6ab0f | 41f7ad5 (True) |
 | `runs/20261116T041500Z-baseline-qwen3-8b-think-on` | True | 500a1f067a9f | 9ae72cb96549 | e8cd62a6ab0f | 41f7ad5 (True) |
 | `runs/20261116T044530Z-baseline-qwen3.5-4b-think-on` | False | 7f3251fa6878 | 9ae72cb96549 | e8cd62a6ab0f | c2322ef (True) |
+| `runs/20261116T062523Z-baseline-qwen3.5-9b-think-off` | True | d63f830f28d5 | 9ae72cb96549 | e8cd62a6ab0f | 080cea6 (True) |
+| `runs/20261116T062630Z-baseline-qwen3.5-9b-think-off` | True | d63f830f28d5 | 9ae72cb96549 | e8cd62a6ab0f | f61b71a (True) |
+| `runs/20261116T062732Z-baseline-qwen3.5-9b-think-off` | True | d63f830f28d5 | 9ae72cb96549 | e8cd62a6ab0f | f61b71a (True) |
