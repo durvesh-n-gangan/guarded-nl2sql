@@ -242,6 +242,7 @@ def stage_final() -> dict[str, object]:
     from nl2sql.data.split import leak_check, mix, review_sheet, split_by_database
     from nl2sql.data.stage import write_stage
     from nl2sql.evaluation.items import load_items
+    from nl2sql.evaluation.manifest import sha256_file
 
     parts = ["spider", "gretel", "own_writes", "variants", "clarify_teacher"]
     sources = [WORK / f"{p}.jsonl" for p in parts if (WORK / f"{p}.jsonl").exists()]
@@ -249,7 +250,8 @@ def stage_final() -> dict[str, object]:
     deduped, dup_dropped, dedupe_stats = dedupe(examples)
 
     dev = json.loads((SPIDER / "dev.json").read_text())
-    own_items = load_items(REPO / "eval" / "items" / "own_v1.jsonl")
+    own_path = REPO / "eval" / "items" / "own_v1.jsonl"
+    own_items = load_items(own_path)
     table_sets = {e.db_id: {t.name.lower() for t in read_schema(DATA / e.db_path)} for e in deduped}
     clean, leaks, leak_report = leak_check(
         deduped,
@@ -280,6 +282,23 @@ def stage_final() -> dict[str, object]:
     extra = {
         "dedupe": dedupe_stats,
         "leaks": leak_report,
+        # What the leak check compared against (mle-reviewer, 17 Nov): the own test set is a
+        # draft (60 of 200), so stage_final must run again once the 200 are frozen.
+        "leak_inputs": {
+            "spider_dev": sha256_file(SPIDER / "dev.json"),
+            "own_items": {"path": "eval/items/own_v1.jsonl", "sha256": sha256_file(own_path),
+                          "count": len(own_items),
+                          "verified_by_user": sum(bool(getattr(i, "verified_by_user", False))
+                                                  for i in own_items)},
+            "sample_dbs": sha256_file(Path(sample_dbs.__file__)),
+        },
+        # Provenance of the generated parts: code state and teacher of each upstream stage.
+        "upstream": {
+            p: {k: s.get(k) for k in ("code_commit", "code_dirty", "teacher", "teacher_digest",
+                                      "created", "output_sha256")}
+            for p in parts
+            if (s := _stats(WORK / f"{p}_stats.json"))
+        },
         "mix": mix_report,
         "exit_check": {"writes_checked": sum(e.category == "write" for e in mixed),
                        "failed": len(failed)},
@@ -288,6 +307,10 @@ def stage_final() -> dict[str, object]:
     }  # fmt: skip
     write_stage(FINAL, "val", val, [], sources, {"part": "validation"}, DATA)
     return write_stage(FINAL, "train", train, dup_dropped + leaks + failed, sources, extra, DATA)
+
+
+def _stats(path: Path) -> dict[str, object]:
+    return dict(json.loads(path.read_text())) if path.exists() else {}
 
 
 STAGES: dict[str, Callable[[], dict[str, object]]] = {
