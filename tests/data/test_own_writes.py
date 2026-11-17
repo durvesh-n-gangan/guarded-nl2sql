@@ -203,3 +203,64 @@ def test_a_torn_last_line_is_cut_on_resume(singer_db: Path, tmp_path: Path) -> N
                      categories=["schema"], rounds=1)  # fmt: skip
     assert stats["kept"] == 1
     assert len(load_jsonl(out)) == 1
+
+
+def test_insert_categories_ask_for_inserts_only_and_check_their_shape(singer_db: Path) -> None:
+    from nl2sql.data.own_writes import INSERT_CATEGORIES, structure_matches
+
+    assert set(INSERT_CATEGORIES) == {"insert_rows", "insert_select"}
+    for name in INSERT_CATEGORIES:
+        assert CATEGORIES[name].kinds == frozenset({"insert"})
+    rows = verify_statement(singer_db, "INSERT INTO singer VALUES (5, 'Ana Lee', 'Peru', 30)")
+    select = verify_statement(singer_db, INSERT_SELECT)
+    assert not isinstance(rows, str)
+    assert not isinstance(select, str)
+    assert structure_matches("insert_rows", rows)
+    assert not structure_matches("insert_select", rows)
+    assert structure_matches("insert_select", select)
+    assert not structure_matches("insert_rows", select)
+
+
+def test_next_free_ids_are_given_for_integer_keys(singer_db: Path) -> None:
+    from nl2sql.data.own_writes import next_free_ids
+
+    text = next_free_ids(singer_db)
+    assert "singer.singer_id: next free 5" in text
+    assert "stadium.stadium_id: next free 3" in text
+    assert "singer_in_concert" not in text  # composite key: no single next id
+
+
+def test_insert_only_generation_keeps_inserts_and_tells_the_teacher_free_ids(
+    singer_db: Path, tmp_path: Path
+) -> None:
+    insert = "INSERT INTO singer VALUES (5, 'Ana Lee', 'Peru', 30)"
+    question = "Add singer 5, Ana Lee from Peru, aged 30."
+    teacher = ScriptedTeacher(
+        proposals=[f"SQL: {insert}", "SQL: UPDATE singer SET age = 1 WHERE name = 'Joe Sharp'"],
+        questions={insert: question},
+        back={question: f"SQL: {insert}"},
+    )
+    seen_users: list[str] = []
+    original = teacher.chat
+
+    def spy(system: str, user: str, *, temperature: float = 0.0, seed: int = 0) -> str:
+        seen_users.append(user)
+        return original(system, user, temperature=temperature, seed=seed)
+
+    teacher.chat = spy  # type: ignore[method-assign]
+    out = tmp_path / "ins.jsonl"
+    stats = generate(teacher, [singer_db], singer_db.parent, out, target=4,
+                     categories=["insert_rows"], rounds=1)  # fmt: skip
+    kept = load_jsonl(out)
+    assert [e.write_kind for e in kept] == ["insert"]
+    assert stats["dropped"] == {"kind not asked": 1}
+    assert any("Next free ids" in u for u in seen_users)
+
+
+def test_generation_stops_at_its_time_limit(singer_db: Path, tmp_path: Path) -> None:
+    teacher = ScriptedTeacher(proposals=[f"SQL: {ADD_COLUMN}"], questions={}, back={})
+    out = tmp_path / "late.jsonl"
+    stats = generate(teacher, [singer_db], singer_db.parent, out, target=5,
+                     categories=["schema"], rounds=1, max_seconds=0)  # fmt: skip
+    assert teacher.calls == []
+    assert stats["stopped_at_time_limit"] is True

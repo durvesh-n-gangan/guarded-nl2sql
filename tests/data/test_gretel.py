@@ -176,3 +176,10 @@ def test_ids_that_are_not_plain_numbers_are_dropped(tmp_path: Path, rid: str, sp
     assert isinstance(result, Dropped)
     assert result.reason == "bad id"
     assert not (tmp_path / "data" / "built").exists()
+
+
+def test_a_number_before_a_comma_still_grounds() -> None:
+    sql = "INSERT INTO singer VALUES (5, 'Ana Lee', 'Peru', 30)"
+    assert values_grounded("Add singer 5, Ana Lee from Peru, aged 30.", sql)
+    assert values_grounded("Set the price to 1,250, please.", "UPDATE t SET p = 1250 WHERE id = 1")
+    assert not values_grounded("Add singer 6, Ana Lee from Peru, aged 30.", sql)

@@ -153,7 +153,8 @@ def build_context_db(context: str, path: Path) -> Path:
 
 def _question_numbers(question: str) -> set[float]:
     numbers: set[float] = set()
-    for token in _NUMBER.findall(question):
+    for found in _NUMBER.findall(question):
+        token = found.rstrip(",")  # "singer 5, Ana" ends the number at the comma (17 Nov)
         if "," in token and not _THOUSANDS.fullmatch(token.split(".")[0]):
             continue  # "1,2,3" is a list, not one thousand-separated number
         value = float(token.replace(",", ""))

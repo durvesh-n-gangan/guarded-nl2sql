@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -73,7 +74,23 @@ CATEGORIES: dict[str, Category] = {
         "rows (UPDATE and DELETE always with a WHERE clause).",
         frozenset({"insert", "update", "delete"}),
     ),
+    # INSERT top-up (17 Nov, user: "Please start do it"): the first run kept 53 inserts of
+    # 1,001, mostly because proposed rows reused existing keys or pointed at missing parents.
+    "insert_rows": Category(
+        "an INSERT of one to three new rows into one table, with a value for every column. "
+        "Use the next free ids given below for integer primary keys, and for a foreign key "
+        "use a key that exists in the sample rows. Mix one-row and several-row inserts.",
+        frozenset({"insert"}),
+    ),
+    "insert_select": Category(
+        "an INSERT INTO one table ... SELECT ... FROM another table (or a join), copying or "
+        "deriving rows, with a WHERE that names values from the sample rows. New integer "
+        "primary keys must not clash: offset them past the next free id given below.",
+        frozenset({"insert"}),
+    ),
 }
+DEFAULT_CATEGORIES = ("schema", "multi_table", "subquery", "plain")
+INSERT_CATEGORIES = ("insert_rows", "insert_select")
 
 PROPOSE_SYSTEM = """You propose SQLite write statements for building training data.
 Given a database schema and sample rows, propose {n} different statements of this kind:
@@ -117,6 +134,23 @@ def sample_rows(db_path: Path, per_table: int = 3, max_chars: int = 30) -> str:
                     for v in row
                 )  # fmt: skip
                 lines.append(f"{table.name}: {cells!r}")
+        return "\n".join(lines)
+    finally:
+        con.close()
+
+
+def next_free_ids(db_path: Path) -> str:
+    """For each table with a single integer primary key, one past its largest value."""
+    con = _open(db_path)
+    try:
+        lines = []
+        for table in read_schema(db_path):
+            keys = [c for c in table.columns if c.primary_key]
+            if len(keys) != 1 or affinity(keys[0].type) != "INTEGER":
+                continue
+            top = con.execute(f"select max({_q(keys[0].name)}) from {_q(table.name)}").fetchone()  # noqa: S608
+            value = top[0] if top and isinstance(top[0], int) else 0
+            lines.append(f"{table.name}.{keys[0].name}: next free {value + 1}")
         return "\n".join(lines)
     finally:
         con.close()
@@ -196,8 +230,10 @@ def structure_matches(category: str, verified: Verified) -> bool:
     if category == "subquery":
         root = sqlglot.parse_one(verified.target, read="sqlite")
         return root.find(exp.Subquery) is not None or root.find(exp.AggFunc) is not None
-    if category == "plain":
+    if category in ("plain", "insert_rows"):
         return len(tables) == 1
+    if category == "insert_select":
+        return len(tables) >= 2
     return True
 
 
@@ -222,7 +258,11 @@ def generate(
     rounds: int = 3,
     per_call: int = 5,
     seed: int = 0,
+    max_seconds: float | None = None,
 ) -> dict[str, Any]:
+    """``max_seconds`` stops before the next unit once that much time has passed (resumable)."""
+    started = time.monotonic()
+    timed_out = False
     out.parent.mkdir(parents=True, exist_ok=True)
     out.touch()
     dropped_path = out.with_name(f"{out.stem}_dropped.jsonl")
@@ -234,22 +274,27 @@ def generate(
     _complete_rows(dropped_path)
     kept_count = len(kept_rows)
     seen = {str(r["target"]) for r in kept_rows}
-    names = list(categories or CATEGORIES)
+    names = list(categories or DEFAULT_CATEGORIES)
     per_category = Counter(str(r["meta"]["teacher_category"]) for r in kept_rows)
     quota = -(-target // len(names))  # each category gets an equal share of the target
     for r in range(rounds):
         for db in dbs:
             schema = render(read_schema(db))
             rows = sample_rows(db)
+            ids = next_free_ids(db) if set(names) & set(INSERT_CATEGORIES) else ""
             for name in names:
                 unit = f"{db.stem}|{name}|{r}"
                 if unit in done or kept_count >= target or per_category[name] >= quota:
                     continue
+                if max_seconds is not None and time.monotonic() - started >= max_seconds:
+                    timed_out = True
+                    break
                 spec = CATEGORIES[name]
+                extra = f"\n\nNext free ids:\n{ids}" if spec.kinds == {"insert"} and ids else ""
                 proposals = parse_statements(
                     teacher.chat(
                         PROPOSE_SYSTEM.format(n=per_call, instruction=spec.instruction),
-                        f"Database schema:\n{schema}\n\nSample rows:\n{rows}",
+                        f"Database schema:\n{schema}\n\nSample rows:\n{rows}{extra}",
                         temperature=0.8,
                         seed=seed * 1000 + r,
                     )
@@ -276,6 +321,7 @@ def generate(
         "quota_per_category": quota,
         "dropped": dict(reasons),
         "units_done": len(done),
+        "stopped_at_time_limit": timed_out,
     }
 
 

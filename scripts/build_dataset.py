@@ -119,6 +119,32 @@ def stage_own_writes() -> dict[str, object]:
     return write_stage(WORK, "own_writes", kept, dropped, [WORK / "spider.jsonl"], extra, DATA)
 
 
+# INSERT top-up (17 Nov, user: "Please start do it"): inserts were 327 of 2,330 writes.
+INSERT_TARGET = 350
+INSERT_MAX_SECONDS = 4.5 * 3600
+
+
+def stage_own_inserts() -> dict[str, object]:
+    from nl2sql.data.own_writes import INSERT_CATEGORIES, generate
+    from nl2sql.data.records import load_jsonl
+    from nl2sql.data.stage import write_stage
+    from nl2sql.llm import OllamaClient
+
+    out = WORK / "own_inserts_raw.jsonl"
+    with OllamaClient(model=TEACHER, timeout_s=300.0) as teacher:
+        info = teacher.model_info()
+        progress = generate(teacher, teacher_dbs(), DATA, out, target=INSERT_TARGET,
+                            categories=INSERT_CATEGORIES, rounds=3,
+                            max_seconds=INSERT_MAX_SECONDS)  # fmt: skip
+    kept = load_jsonl(out)
+    dropped = [
+        json.loads(line)
+        for line in out.with_name("own_inserts_raw_dropped.jsonl").read_text().splitlines()
+    ]
+    extra = {"teacher": TEACHER, "teacher_digest": info.get("digest"), "progress": progress}
+    return write_stage(WORK, "own_inserts", kept, dropped, [WORK / "spider.jsonl"], extra, DATA)
+
+
 MISSING_TARGET = 350
 MAX_PER_TABLE = 2
 CLARIFY_TARGET = 350
@@ -244,7 +270,7 @@ def stage_final() -> dict[str, object]:
     from nl2sql.evaluation.items import load_items
     from nl2sql.evaluation.manifest import sha256_file
 
-    parts = ["spider", "gretel", "own_writes", "variants", "clarify_teacher"]
+    parts = ["spider", "gretel", "own_writes", "own_inserts", "variants", "clarify_teacher"]
     sources = [WORK / f"{p}.jsonl" for p in parts if (WORK / f"{p}.jsonl").exists()]
     examples = [e for path in sources for e in load_jsonl(path)]
     deduped, dup_dropped, dedupe_stats = dedupe(examples)
@@ -318,6 +344,7 @@ STAGES: dict[str, Callable[[], dict[str, object]]] = {
     "variants": stage_variants,
     "clarify_teacher": stage_clarify_teacher,
     "own_writes": stage_own_writes,
+    "own_inserts": stage_own_inserts,
     "spider": stage_spider,
     "gretel": stage_gretel,
     "dedupe": stage_dedupe,
