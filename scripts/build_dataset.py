@@ -123,6 +123,8 @@ MISSING_TARGET = 350
 MAX_PER_TABLE = 2
 CLARIFY_TARGET = 350
 OUTSIDE_TARGET = 150
+# v1 used 976 tries for 26 kept; v2 keeps about 1 in 4, so it gets 1,600 more (17 Nov).
+CLARIFY_MAX_TRIES = 2600
 
 
 def _shuffled(examples: list[T], seed: int) -> list[T]:
@@ -206,7 +208,7 @@ def stage_clarify_teacher() -> dict[str, object]:
         progress = {
             "clarify": teacher_rewrites(teacher, _shuffled(reads, 2), DATA,
                                         WORK / "teacher_clarify.jsonl", kind="clarify",
-                                        target=CLARIFY_TARGET),
+                                        target=CLARIFY_TARGET, max_tries=CLARIFY_MAX_TRIES),
             "refuse": teacher_rewrites(teacher, _shuffled(reads, 3), DATA,
                                        WORK / "teacher_refuse.jsonl", kind="refuse",
                                        target=OUTSIDE_TARGET),

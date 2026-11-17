@@ -90,6 +90,7 @@ class Dropped:
     question: str
     sql: str
     reason: str
+    detail: str = ""  # what the generator produced, when there was something (for diagnosis)
 
 
 def save_jsonl(path: Path, examples: Iterable[Example]) -> int:

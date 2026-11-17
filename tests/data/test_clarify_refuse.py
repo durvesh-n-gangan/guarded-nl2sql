@@ -1,5 +1,6 @@
 """Clarify and refuse examples (PLAN.md §5; slice 3.5)."""
 
+import json
 import sqlite3
 from pathlib import Path
 
@@ -94,7 +95,7 @@ class FakeTeacher:
         self.verdict = verdict
 
     def chat(self, system: str, user: str, *, temperature: float = 0.0, seed: int = 0) -> str:
-        return self.rewrite if "rewrite" in system else self.verdict
+        return self.rewrite if "Reply with exactly two lines" in system else self.verdict
 
 
 def test_teacher_rewrites_are_kept_only_when_the_contract_check_agrees(
@@ -202,3 +203,31 @@ def test_teacher_replies_must_be_clean_questions(singer_db: Path, tmp_path: Path
     out = tmp_path / "bad.jsonl"
     stats = teacher_rewrites(bad, [src], root, out, kind="clarify", target=5)
     assert stats["dropped"] == {"reply rejected": 1}
+
+
+def test_a_clarify_reply_is_cut_to_its_first_question(singer_db: Path, tmp_path: Path) -> None:
+    root = singer_db.parent
+    src = read_ex(singer_db, root, "How old is the oldest singer?",
+                  "SELECT max(age) FROM singer", ("singer",))  # fmt: skip
+    chatty = FakeTeacher(
+        "QUESTION: Which singer is the best?\n"
+        "CLARIFY: Best by age or by concerts? Options are: Alpha, Beta.",
+        "CLARIFY: which?",
+    )
+    out = tmp_path / "cut.jsonl"
+    teacher_rewrites(chatty, [src], root, out, kind="clarify", target=5)
+    kept = load_jsonl(out)
+    assert [e.target for e in kept] == ["Best by age or by concerts?"]
+    assert kept[0].meta["prompt"] == "clarify-v2"
+
+
+def test_dropped_rewrites_keep_the_teacher_text(singer_db: Path, tmp_path: Path) -> None:
+    root = singer_db.parent
+    src = read_ex(singer_db, root, "How old is the oldest singer?",
+                  "SELECT max(age) FROM singer", ("singer",))  # fmt: skip
+    teacher = FakeTeacher("QUESTION: Which singer is the greatest?\nCLARIFY: Greatest how?",
+                          "SQL: SELECT max(age) FROM singer")  # fmt: skip
+    out = tmp_path / "d.jsonl"
+    teacher_rewrites(teacher, [src], root, out, kind="clarify", target=5)
+    row = json.loads((tmp_path / "d_dropped.jsonl").read_text().splitlines()[0])
+    assert row["detail"] == "Which singer is the greatest? || Greatest how?"

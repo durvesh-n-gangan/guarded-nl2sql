@@ -86,8 +86,8 @@ def _parse(sql: str) -> exp.Expr | None:
         return None
 
 
-def _drop(src: Example, prefix: str, reason: str) -> Dropped:
-    return Dropped(f"{prefix}-{src.id}", src.db_id, src.question, src.target, reason)
+def _drop(src: Example, prefix: str, reason: str, detail: str = "") -> Dropped:
+    return Dropped(f"{prefix}-{src.id}", src.db_id, src.question, src.target, reason, detail)
 
 
 def _names_in(question: str, name: str) -> bool:
@@ -287,13 +287,40 @@ def duplicate_entity(src: Example, data_root: Path, built_root: Path) -> Example
     )
 
 
+# v2 (17 Nov): v1 kept 26 of 976 tries. The teacher often returned the question unchanged,
+# wrote long multi-sentence replies, or offered made-up values as options. v2 shows worked
+# examples, asks for one short question, and options drawn only from the schema's names.
+REWRITE_VERSION = {"clarify": "clarify-v2", "refuse": "refuse-v1"}
 REWRITE_SYSTEMS = {
-    "clarify": """You rewrite a database question so that it becomes ambiguous.
-Remove or blur one detail the database needs (which measure decides "best" or "biggest",
-which time range, which of several matching columns or records), so that a careful assistant
-must ask before answering. Then write the one clarifying question the assistant should ask,
-offering the concrete options the schema allows. Reply with exactly two lines:
-QUESTION: <the ambiguous question>
+    "clarify": """You turn a clear database question into a vague one, for training an assistant
+to ask before guessing.
+
+Change the question so that a careful assistant cannot answer it without asking first. Do one
+of these:
+- replace a specific value with a vague phrase ("in building NEB" -> "in that building",
+  "older than 30" -> "older than a certain age");
+- replace a precise measure with a vague word ("the highest total credits" -> "the biggest",
+  "with the most kills" -> "the most dangerous");
+- drop which column decides an order or a limit ("ordered by age" -> "in order").
+The new question must read differently from the original.
+
+Then write the ONE short question the assistant should ask: a single sentence ending with "?",
+under 25 words. Offer choices only by naming tables or columns from the schema; never invent
+data values.
+
+Examples:
+Original: Which students are older than 20?
+QUESTION: Which students are older?
+CLARIFY: Older than what age?
+Original: What is the name of the department with the highest total credits?
+QUESTION: What is the biggest department?
+CLARIFY: Biggest by total credits, by number of courses, or by budget?
+Original: List the names of journalists from England.
+QUESTION: List the names of journalists from that country.
+CLARIFY: Which nationality do you mean?
+
+Reply with exactly two lines:
+QUESTION: <the vague question>
 CLARIFY: <the clarifying question>""",
     "refuse": """You rewrite a database question so that this database cannot answer it.
 Stay on the same topic, but ask for information it does not store: outside facts, opinions,
@@ -401,8 +428,11 @@ def _rewrite_one(
     if lines is None:
         return _drop(src, prefix, "malformed rewrite")
     question, reply = (" ".join(x.split()) for x in lines)
+    if kind == "clarify" and "?" in reply and not reply.endswith("?"):
+        reply = reply[: reply.index("?") + 1]  # keep the question, drop trailing option lists
+    detail = f"{question} || {reply}"
     if fuzz.ratio(_wording(question), _wording(src.question)) >= NEAR_COPY:
-        return _drop(src, prefix, "rewrite too close to the source")
+        return _drop(src, prefix, "rewrite too close to the source", detail)
     if (
         len(reply) > MAX_REPLY_CHARS
         or not _clean_text(reply)
@@ -410,14 +440,14 @@ def _rewrite_one(
         or "http" in reply.lower()
         or (kind == "clarify" and not reply.endswith("?"))
     ):
-        return _drop(src, prefix, "reply rejected")
+        return _drop(src, prefix, "reply rejected", detail)
     system, user = build_messages(schema, question)
     try:
         check = parse_action(teacher.chat(system, user, temperature=0.0, seed=seed))
     except OutputContractError:
-        return _drop(src, prefix, "check broke the contract")
+        return _drop(src, prefix, "check broke the contract", detail)
     if check.kind != kind:
-        return _drop(src, prefix, f"check answered {check.kind}")
+        return _drop(src, prefix, f"check answered {check.kind}", detail)
     taxonomy = (
         "1.2 unclear intent / 3.1 missing constraint"
         if kind == "clarify"
@@ -432,5 +462,10 @@ def _rewrite_one(
         category=kind,
         action=kind,
         target=reply,
-        meta={"from": src.id, "check_reply": check.text, "taxonomy": taxonomy},
+        meta={
+            "from": src.id,
+            "check_reply": check.text,
+            "taxonomy": taxonomy,
+            "prompt": REWRITE_VERSION[kind],
+        },
     )
