@@ -42,11 +42,31 @@ from nl2sql.executor.sqlite_read import ReadRefused, run_read
 
 # The removed table is named only when the question itself names it; otherwise the reply
 # names nothing the model cannot see in its prompt.
+# Changed 17 Nov after the agent review: the old wording ("does not store anything about
+# {thing}") overstated what was missing when other tables still mention the thing (e.g.
+# Catalog_Contents after Catalogs is removed). The new wording claims only the missing part.
 NAMED_TEMPLATES = (
+    "The {thing} information this question needs is not in this database.",
+    "This database does not hold the {thing} details needed to answer that.",
+    "This database lacks the {thing} data this question asks for.",
+)
+OLD_NAMED_TEMPLATES = (
     "This database has no table about {thing}, so it cannot answer that.",
     "There is no {thing} data in this database.",
     "The database does not store anything about {thing}.",
 )
+
+
+def reword_refusal(target: str) -> str:
+    """An old named refusal in the new wording (same template position, same thing)."""
+    for index, template in enumerate(OLD_NAMED_TEMPLATES):
+        head, tail = template.split("{thing}")
+        if target.startswith(head) and target.endswith(tail) and len(target) > len(head + tail):
+            thing = target[len(head) : len(target) - len(tail)]
+            return NAMED_TEMPLATES[index].format(thing=thing)
+    return target
+
+
 GENERIC_TEMPLATES = (
     "None of the tables in this database hold the data this question asks about.",
     "This database does not store the information needed to answer that.",

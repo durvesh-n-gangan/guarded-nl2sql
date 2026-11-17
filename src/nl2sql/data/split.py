@@ -22,6 +22,7 @@ import hashlib
 import random
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -111,6 +112,35 @@ def leak_check(
         "dropped": dict(Counter(d.reason.split(" (")[0] for d in dropped)),
         "rules": {"near_own_question": NEAR_OWN_QUESTION, "shared_tables": SHARED_TABLES},
     }  # fmt: skip
+    return kept, dropped, report
+
+
+def apply_corrections(
+    examples: Sequence[Example], corrections: Sequence[dict[str, str]]
+) -> tuple[list[Example], list[Dropped], dict[str, Any]]:
+    """Fixes found by the agent review (17 Nov), by example id: ``drop`` or ``replace`` the
+    target. Applied before dedupe, so every later check (leaks, exit check) still runs."""
+    by_id = {c["id"]: c for c in corrections}
+    seen: set[str] = set()
+    kept: list[Example] = []
+    dropped: list[Dropped] = []
+    replaced = 0
+    for e in examples:
+        fix = by_id.get(e.id)
+        if fix is None:
+            kept.append(e)
+            continue
+        seen.add(e.id)
+        if fix["action"] == "drop":
+            dropped.append(Dropped(e.id, e.db_id, e.question, e.target,
+                                   f"agent review: {fix['reason']}"))  # fmt: skip
+            continue
+        if fix["action"] != "replace":
+            raise ValueError(f"unknown correction action {fix['action']!r}")
+        replaced += 1
+        kept.append(replace(e, target=fix["target"], meta={**e.meta, "corrected": fix["reason"]}))
+    report = {"dropped": len(dropped), "replaced": replaced,
+              "not_found": sorted(set(by_id) - seen)}  # fmt: skip
     return kept, dropped, report
 
 

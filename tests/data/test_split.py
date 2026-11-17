@@ -106,3 +106,20 @@ def test_review_sheet_has_one_checkbox_per_example(tmp_path: Path) -> None:
     assert len(chosen) == 20
     assert text.count("- [ ] OK") == 20
     assert "SQL: SELECT" in text or "SQL: SELECT 1" in text
+
+
+def test_corrections_drop_or_replace_by_id_and_report_unknown_ids() -> None:
+    from nl2sql.data.split import apply_corrections
+
+    examples = [ex("a", "db"), ex("b", "db"), ex("c", "db")]
+    corrections = [
+        {"id": "a", "action": "drop", "reason": "ambiguous question"},
+        {"id": "b", "action": "replace", "target": "SELECT DISTINCT 2", "reason": "duplicates"},
+        {"id": "zz", "action": "drop", "reason": "gone"},
+    ]
+    kept, dropped, report = apply_corrections(examples, corrections)
+    assert [e.id for e in kept] == ["b", "c"]
+    assert kept[0].target == "SELECT DISTINCT 2"
+    assert kept[0].meta["corrected"] == "duplicates"
+    assert dropped[0].reason == "agent review: ambiguous question"
+    assert report == {"dropped": 1, "replaced": 1, "not_found": ["zz"]}

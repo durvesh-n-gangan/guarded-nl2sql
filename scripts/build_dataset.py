@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import json
+from dataclasses import replace as dc_replace
 import sys
 from collections.abc import Callable
 from pathlib import Path
@@ -258,6 +259,9 @@ VAL_SHARE = 0.05
 SEED = 0
 
 
+CORRECTIONS = REPO / "review" / "corrections_v1.jsonl"
+
+
 def stage_final() -> dict[str, object]:
     """Dedupe across every source, leak check, mix, split, exit check, review sheet."""
     from nl2sql import sample_dbs
@@ -265,7 +269,14 @@ def stage_final() -> dict[str, object]:
     from nl2sql.data.own_writes import verify_statement
     from nl2sql.data.records import Dropped, load_jsonl
     from nl2sql.data.schema_text import read_schema
-    from nl2sql.data.split import leak_check, mix, review_sheet, split_by_database
+    from nl2sql.data.clarify_refuse import reword_refusal
+    from nl2sql.data.split import (
+        apply_corrections,
+        leak_check,
+        mix,
+        review_sheet,
+        split_by_database,
+    )
     from nl2sql.data.stage import write_stage
     from nl2sql.evaluation.items import load_items
     from nl2sql.evaluation.manifest import sha256_file
@@ -273,6 +284,14 @@ def stage_final() -> dict[str, object]:
     parts = ["spider", "gretel", "own_writes", "own_inserts", "variants", "clarify_teacher"]
     sources = [WORK / f"{p}.jsonl" for p in parts if (WORK / f"{p}.jsonl").exists()]
     examples = [e for path in sources for e in load_jsonl(path)]
+    # Agent review (17 Nov, user's request): named refusals reworded so they claim only what is
+    # missing, then the recorded per-example fixes; both before dedupe so every check still runs.
+    examples = [
+        dc_replace(e, target=reword_refusal(e.target)) if e.action == "refuse" else e
+        for e in examples
+    ]
+    corrections = [json.loads(line) for line in CORRECTIONS.read_text().splitlines() if line]
+    examples, corrected_out, corrections_report = apply_corrections(examples, corrections)
     deduped, dup_dropped, dedupe_stats = dedupe(examples)
 
     dev = json.loads((SPIDER / "dev.json").read_text())
@@ -307,6 +326,9 @@ def stage_final() -> dict[str, object]:
     sheet = review_sheet(train, DATA / "review" / "train_sample_100.md", size=100, seed=SEED)
     extra = {
         "dedupe": dedupe_stats,
+        "corrections": {"path": "review/corrections_v1.jsonl",
+                        "sha256": sha256_file(CORRECTIONS), **corrections_report,
+                        "refusals_reworded": True},
         "leaks": leak_report,
         # What the leak check compared against (mle-reviewer, 17 Nov): the own test set is a
         # draft (60 of 200), so stage_final must run again once the 200 are frozen.
@@ -332,7 +354,7 @@ def stage_final() -> dict[str, object]:
         "val_dbs": sorted({e.db_id for e in val})[:50],
     }  # fmt: skip
     write_stage(FINAL, "val", val, [], sources, {"part": "validation"}, DATA)
-    return write_stage(FINAL, "train", train, dup_dropped + leaks + failed, sources, extra, DATA)
+    return write_stage(FINAL, "train", train, corrected_out + dup_dropped + leaks + failed, sources, extra, DATA)
 
 
 def _stats(path: Path) -> dict[str, object]:

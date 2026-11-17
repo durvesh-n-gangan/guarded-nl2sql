@@ -231,3 +231,19 @@ def test_dropped_rewrites_keep_the_teacher_text(singer_db: Path, tmp_path: Path)
     teacher_rewrites(teacher, [src], root, out, kind="clarify", target=5)
     row = json.loads((tmp_path / "d_dropped.jsonl").read_text().splitlines()[0])
     assert row["detail"] == "Which singer is the greatest? || Greatest how?"
+
+
+def test_old_named_refusals_are_reworded_to_claim_only_what_is_missing() -> None:
+    from nl2sql.data.clarify_refuse import NAMED_TEMPLATES, reword_refusal
+
+    old = [
+        "This database has no table about catalogs, so it cannot answer that.",
+        "There is no guests data in this database.",
+        "The database does not store anything about student.",
+    ]
+    new = [reword_refusal(t) for t in old]
+    assert new == [NAMED_TEMPLATES[i].format(thing=t) for i, t in
+                   enumerate(("catalogs", "guests", "student"))]  # fmt: skip
+    assert all("anything" not in t and "no table" not in t for t in new)
+    generic = "This database does not store the information needed to answer that."
+    assert reword_refusal(generic) == generic
