@@ -185,8 +185,12 @@ def render_table(table: Table, *, types: bool = True, values: bool = True) -> st
     return f"{quote_ident(table.name)} ({', '.join(parts)})"
 
 
-def render(tables: Sequence[Table], *, types: bool = True, values: bool = True) -> str:
+def render(
+    tables: Sequence[Table], *, types: bool = True, values: bool = True, foreign_keys: bool = True
+) -> str:
     lines = [render_table(t, types=types, values=values) for t in tables]
+    if not foreign_keys:
+        return "\n".join(lines)
     present = {t.name for t in tables}
     joins = [
         f"{quote_ident(t.name)}.{quote_ident(col)} = {quote_ident(ref)}.{quote_ident(ref_col)}"
