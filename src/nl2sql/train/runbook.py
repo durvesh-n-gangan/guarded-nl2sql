@@ -65,7 +65,7 @@ class TrainConfig:
     batch_size: int = 4
     grad_accum: int = 4  # 16 examples per optimiser step
     max_seq_length: int = 4096  # longest training example is about 2.5k tokens (4.1 review)
-    save_steps: int = 100  # about 425 steps per epoch: a few checkpoints to score (PLAN §6)
+    save_steps: int = 50  # about 425 steps per epoch: little work lost if a session stops
     logging_steps: int = 10
     seed: int = 20261119
 

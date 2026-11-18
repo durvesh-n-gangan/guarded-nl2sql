@@ -166,6 +166,7 @@ def test_the_kaggle_notebook_parses_and_has_every_required_step() -> None:
                  "save_steps", "fp16", "/kaggle/working", 'CUDA_VISIBLE_DEVICES"] = "0"',
                  "get_train_dataloader", "same_run", "code_sha256", "max_seq_length",
                  "_commit_hash", "pip freeze", "reset_peak_memory_stats", "isfinite",
-                 "save_steps", "fp16", "/kaggle/working"):  # fmt: skip
+                 "save_steps", "fp16", "/kaggle/working", 'RESUME_FROM = "auto"',
+                 "starting a fresh run", "retry"):  # fmt: skip
         assert step in text, step
     assert "bf16=True" not in text  # the T4 has no bfloat16
