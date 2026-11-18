@@ -166,7 +166,7 @@ The text the user approves for a write is built by code from the parsed statemen
 | Clarify and refuse | Questions made ambiguous or unanswerable by editing real ones; AMBROSIA, TrustSQL and PremiseSQL data where licences allow | Teach the three-action output | about 1,000 |
 | Held-out test | Written and checked by hand on 3 databases never used in training | Final numbers | 200 |
 
-The total is about 8,000, and it stays provisional until a timed 200-example run on the T4 with the real prompt format (see section 6).
+The total is about 8,000 (6,802 after the data checks of phase 3). (Changed 19 Nov at the user's request: no separate timing run; see section 6.)
 
 **BIRD caveat:** many BIRD questions cannot be answered without the "evidence" hint that ships with them. The prompt format therefore has an optional hints slot (at run time it holds the user's own notes about their data). If that proves awkward, BIRD is dropped and Spider carries the reads.
 
@@ -189,7 +189,7 @@ The total is about 8,000, and it stays provisional until a timed 200-example run
 - **Loss on the completion only.** The prompt is many times longer than the SQL (in one documented run about 1,800 tokens against 45); training on the whole sequence spends the gradient on memorising a schema the model is handed anyway.
 - **Template:** the base model's own chat template, identical in training and inference. A mismatched template was the cause of a reported "worse than base" fine-tune.
 - **Schema in every example**, in the same compact format the context builder produces.
-- **Timing gate before anything else:** train 200 examples in the real prompt format on the T4 and measure examples per hour. The 8,000 figure and the 12-hour session budget are fixed only after that.
+- **No separate timing run (changed 19 Nov at the user's request: a timing run wastes time and GPU quota).** The real training run starts directly. It checks memory in its first minute with one training step on a batch of the longest examples, falling back to a smaller batch with more gradient accumulation (same effective batch) if that runs out of memory, and it saves and stops before the 12-hour session limit so a longer run resumes in the next session.
 - **One epoch first**, saving a checkpoint every few hundred steps and scoring each checkpoint on 100 held-out examples. Scoring means generating SQL, which is slow, so it runs a few times per epoch, not every 200 steps; stop when execution accuracy flattens.
 - **Judge by execution accuracy on held-out databases, never by loss.** One builder's three training stages looked perfect on dashboards and scored 6.4% against 17.4% for the untrained model; another epoch looked worse on loss and was 3.9 points better on execution.
 - **Train as deployed:** training prompts include a few irrelevant tables next to the needed ones, so the model learns to ignore distractors. The same applies to every optional part of the run-time prompt: join paths, value matches, retrieved examples and hints are present in training and each is randomly left out in a share of examples. Otherwise adding one at run time is a prompt the model has never seen, and the ablation would measure that shock, not the feature. One fine-tune lost 9 points this way.
@@ -258,7 +258,7 @@ Evaluation and safety come before training, so every later step is measured and 
 | 1 Evaluation harness | Result comparison, state comparison, first 60 test items; untuned comparison of two or three candidate base models and the Arctic reference model | Baseline numbers recorded; base model chosen |
 | 2 Safety executor | Gate, tiers, read-only path, authorizer, dry run, diff, backup, undo, audit log, attack suite; then the MySQL backend (§4.5b) behind the same interface, with the attack suite run against both engines | All attack cases contained with a deliberately bad "model" that emits hostile SQL |
 | 3 Data | Download, convert to the prompt format, build and filter the write set, clarify and refuse set | Every kept write example passes its state check |
-| 4 Fine-tuning | Timing run first; then train 1.5B, 3B and 7B through one pipeline; track held-out accuracy | Fine-tuned beats base on writes and on the three-action output, does not regress on Spider reads, and the count of wrong-row answers does not rise |
+| 4 Fine-tuning | Train 7B on Kaggle and 3B and 1.5B on the Mac (no separate timing run, changed 19 Nov); track held-out accuracy | Fine-tuned beats base on writes and on the three-action output, does not regress on Spider reads, and the count of wrong-row answers does not rise |
 | 5 Context pipeline | Schema format, join paths, value retrieval, example memory | Each addition measured in the ablation table |
 | 6 Consensus and clarification | Candidate grouping for reads and writes, filter-coverage and fan-out checks, deterministic explanations | Reliability score improves; no drop in plain accuracy beyond a few points |
 | 7 Interface and packaging | Command-line tool, then a small web page; GGUF model published; one-command install | A new user can install and run it offline |

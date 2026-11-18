@@ -10,11 +10,11 @@ import pytest
 from nl2sql.train.runbook import (
     SIZES,
     TrainConfig,
+    batch_options,
     check_answer_mask,
     code_sha256,
     latest_checkpoint,
     same_run,
-    timing_report,
 )
 
 NOTEBOOK = Path(__file__).resolve().parents[2] / "notebooks" / "kaggle_train.ipynb"
@@ -128,21 +128,10 @@ def test_the_latest_checkpoint_is_found_for_resuming(tmp_path: Path) -> None:
     assert latest_checkpoint(tmp_path / "missing") is None
 
 
-def test_the_timing_report_projects_the_full_run() -> None:
-    r = timing_report(examples=200, seconds=1800, token_lengths=list(range(100, 300)),
-                      full_examples=6802, session_hours=12)  # fmt: skip
-    assert r["examples_per_hour"] == 400
-    assert r["projected_hours"] == pytest.approx(6802 / 400, rel=1e-3)
-    assert r["sessions_needed"] == 2  # 17 h does not fit one 12 h session with a margin
-    assert r["tokens_p50"] == 200
-    assert r["tokens_max"] == 299
-    by_tokens = timing_report(examples=200, seconds=100, token_lengths=[100] * 200,
-                              full_examples=1000, session_hours=12, full_tokens=200_000)  # fmt: skip
-    assert by_tokens["tokens_per_second"] == 200
-    assert by_tokens["projected_hours_by_tokens"] == pytest.approx(200_000 / 200 / 3600)
-    with pytest.raises(ValueError, match="seconds"):
-        timing_report(examples=1, seconds=0, token_lengths=[1], full_examples=1,
-                      session_hours=12)  # fmt: skip
+def test_batch_options_keep_the_effective_batch() -> None:
+    assert batch_options(TrainConfig(size="7b")) == [(4, 4), (2, 8), (1, 16)]
+    odd = TrainConfig(size="7b", batch_size=3, grad_accum=4)
+    assert all(b * g == 12 for b, g in batch_options(odd))
 
 
 def test_the_code_hash_matches_the_export_recipe(tmp_path: Path) -> None:
@@ -171,10 +160,12 @@ def test_the_kaggle_notebook_parses_and_has_every_required_step() -> None:
         lines = [x for x in cell.splitlines() if not x.lstrip().startswith(("!", "%"))]
         ast.parse("\n".join(lines))
     text = "\n".join(code)
-    for step in ("TIMING", "check_answer_mask", "train_on_responses_only",
-                 "resume_from_checkpoint", "latest_checkpoint", "timing_report",
+    assert "TIMING" not in text  # no separate timing run (user, 19 Nov)
+    for step in ("batch_options", "check_answer_mask", "train_on_responses_only",
+                 "resume_from_checkpoint", "latest_checkpoint", "OutOfMemoryError",
                  "save_steps", "fp16", "/kaggle/working", 'CUDA_VISIBLE_DEVICES"] = "0"',
                  "get_train_dataloader", "same_run", "code_sha256", "max_seq_length",
-                 "_commit_hash", "pip freeze", "reset_peak_memory_stats", "isfinite"):  # fmt: skip
+                 "_commit_hash", "pip freeze", "reset_peak_memory_stats", "isfinite",
+                 "save_steps", "fp16", "/kaggle/working"):  # fmt: skip
         assert step in text, step
     assert "bf16=True" not in text  # the T4 has no bfloat16

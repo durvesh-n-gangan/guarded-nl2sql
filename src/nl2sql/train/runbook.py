@@ -10,13 +10,12 @@ libraries.
   carries loss, and the trainer's labels agree. The notebook stops if this fails: a
   mismatched template or mask is the reported cause of "worse than base" fine-tunes.
 - ``latest_checkpoint``: where to resume after a session ends (12 h on Kaggle).
-- ``timing_report``: the PLAN §6 timing gate, run on 200 examples before anything else.
+- ``batch_options``: batch sizes to fall back to if the first-minute memory check fails.
 """
 
 from __future__ import annotations
 
 import hashlib
-import math
 import re
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field
@@ -30,7 +29,6 @@ SIZES = {
     "3b": "Qwen/Qwen2.5-Coder-3B-Instruct",
     "1.5b": "Qwen/Qwen2.5-Coder-1.5B-Instruct",
 }
-SESSION_MARGIN = 0.85  # plan for 85% of a session: loading, checkpoint writes, slow starts
 
 
 END_OF_TURN = "<|im_end|>"  # Qwen2.5's end-of-turn token: it must carry loss, or the model
@@ -70,7 +68,6 @@ class TrainConfig:
     save_steps: int = 100  # about 425 steps per epoch: a few checkpoints to score (PLAN §6)
     logging_steps: int = 10
     seed: int = 20261119
-    timing_examples: int = 200
 
     def __post_init__(self) -> None:
         if self.size not in SIZES:
@@ -151,35 +148,15 @@ def latest_checkpoint(folder: Path) -> Path | None:
     return max(found)[1] if found else None
 
 
-def timing_report(
-    *,
-    examples: int,
-    seconds: float,
-    token_lengths: Sequence[int],
-    full_examples: int,
-    session_hours: float,
-    full_tokens: int | None = None,
-) -> dict[str, Any]:
-    """Projections from the timing run, by examples and (better, since example sizes vary) by
-    tokens, with ``token_lengths`` taken over the timed examples."""
-    if seconds <= 0:
-        raise ValueError("seconds must be positive")
-    per_hour = examples / seconds * 3600
-    projected = full_examples / per_hour
-    lengths = sorted(token_lengths)
-    extra: dict[str, Any] = {}
-    if full_tokens is not None:
-        tps = sum(lengths) / seconds
-        extra = {"tokens_per_second": round(tps, 1),
-                 "projected_hours_by_tokens": full_tokens / tps / 3600,
-                 "full_tokens": full_tokens}  # fmt: skip
-    return extra | {
-        "examples": examples,
-        "seconds": round(seconds, 1),
-        "examples_per_hour": round(per_hour, 1),
-        "projected_hours": round(projected, 2),
-        "sessions_needed": math.ceil(projected / (session_hours * SESSION_MARGIN)),
-        "tokens_p50": lengths[len(lengths) // 2],
-        "tokens_p95": lengths[min(len(lengths) - 1, int(len(lengths) * 0.95))],
-        "tokens_max": lengths[-1],
-    }
+def batch_options(cfg: TrainConfig) -> list[tuple[int, int]]:
+    """Batch size and gradient accumulation to try, largest batch first, all with the same
+    effective batch. The run checks memory in its first minute with one step on a batch of the
+    longest examples and steps down if that runs out of memory (PLAN §6, changed 19 Nov: no
+    separate timing run)."""
+    effective = cfg.batch_size * cfg.grad_accum
+    options, batch = [], cfg.batch_size
+    while batch >= 1:
+        if effective % batch == 0:
+            options.append((batch, effective // batch))
+        batch //= 2
+    return options
