@@ -259,7 +259,7 @@ VAL_SHARE = 0.05
 SEED = 0
 
 
-CORRECTIONS = REPO / "review" / "corrections_v1.jsonl"
+CORRECTIONS = (REPO / "review" / "corrections_v1.jsonl", REPO / "review" / "corrections_v2.jsonl")
 
 
 def stage_final() -> dict[str, object]:
@@ -290,7 +290,9 @@ def stage_final() -> dict[str, object]:
         dc_replace(e, target=reword_refusal(e.target)) if e.action == "refuse" else e
         for e in examples
     ]
-    corrections = [json.loads(line) for line in CORRECTIONS.read_text().splitlines() if line]
+    corrections = [
+        json.loads(line) for path in CORRECTIONS for line in path.read_text().splitlines() if line
+    ]
     examples, corrected_out, corrections_report = apply_corrections(examples, corrections)
     deduped, dup_dropped, dedupe_stats = dedupe(examples)
 
@@ -326,8 +328,8 @@ def stage_final() -> dict[str, object]:
     sheet = review_sheet(train, DATA / "review" / "train_sample_100.md", size=100, seed=SEED)
     extra = {
         "dedupe": dedupe_stats,
-        "corrections": {"path": "review/corrections_v1.jsonl",
-                        "sha256": sha256_file(CORRECTIONS), **corrections_report,
+        "corrections": {"files": {p.relative_to(REPO).as_posix(): sha256_file(p) for p in CORRECTIONS},
+                        **corrections_report,
                         "refusals_reworded": True},
         "leaks": leak_report,
         # What the leak check compared against (mle-reviewer, 17 Nov): the own test set is a
