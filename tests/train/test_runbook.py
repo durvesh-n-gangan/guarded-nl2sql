@@ -194,3 +194,43 @@ def test_the_kaggle_notebook_parses_and_has_every_required_step() -> None:
                  "invalidate_caches", "cannot pin the base revision"):  # fmt: skip
         assert step in text, step
     assert "bf16=True" not in text  # the T4 has no bfloat16
+
+
+def test_the_mac_run_uses_the_same_settings_as_kaggle() -> None:
+    from nl2sql.train.runbook import mlx_config
+
+    cfg = TrainConfig(size="1.5b")
+    c = mlx_config(cfg, model="m", data="d", adapter_path="a", train_examples=6802)
+    assert (c["fine_tune_type"], c["mask_prompt"], c["num_layers"]) == ("lora", True, -1)
+    lora = c["lora_parameters"]
+    assert lora["rank"] == 16
+    assert lora["scale"] == 2.0  # alpha / rank, mlx-lm's form of alpha 32
+    assert set(lora["keys"]) == {"self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj",
+                                 "self_attn.o_proj", "mlp.gate_proj", "mlp.up_proj",
+                                 "mlp.down_proj"}  # fmt: skip
+    assert (c["batch_size"], c["grad_accumulation_steps"]) == (4, 4)
+    assert c["iters"] == 1701  # one epoch of 6,802 examples in batches of 4
+    assert c["save_every"] == 200  # every 50 optimiser steps, as on Kaggle
+    schedule = c["lr_schedule"]
+    assert schedule["name"] == "linear_schedule"
+    assert schedule["arguments"] == [2e-4, 0.0, 426 - 13]  # 426 updates, 13 of them warm-up
+    assert schedule["warmup"] == 13
+    assert c["optimizer"] == "adam"  # Kaggle's AdamW runs with weight decay 0
+    assert c["max_seq_length"] == 4096
+    assert c["seed"] == cfg.seed
+    assert "resume_adapter_file" not in c
+
+
+def test_a_mac_resume_continues_the_schedule_where_it_stopped() -> None:
+    from nl2sql.train.runbook import mlx_config
+
+    cfg = TrainConfig(size="3b")
+    c = mlx_config(cfg, model="m", data="d", adapter_path="a", train_examples=6802,
+                   resume_adapter="a/0000800_adapters.safetensors", iters_done=800)  # fmt: skip
+    assert c["iters"] == 1701 - 800
+    assert c["resume_adapter_file"] == "a/0000800_adapters.safetensors"
+    assert "warmup" not in c["lr_schedule"]  # 200 updates done: well past the warm-up
+    start, end, steps = c["lr_schedule"]["arguments"]
+    assert end == 0.0
+    assert steps == 426 - 200
+    assert start == pytest.approx(2e-4 * (426 - 200) / (426 - 13))

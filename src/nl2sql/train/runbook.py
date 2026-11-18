@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field
@@ -193,3 +194,72 @@ def batch_options(cfg: TrainConfig) -> list[tuple[int, int]]:
             options.append((batch, effective // batch))
         batch //= 2
     return options
+
+
+MLX_KEYS = {
+    "q_proj": "self_attn.q_proj", "k_proj": "self_attn.k_proj", "v_proj": "self_attn.v_proj",
+    "o_proj": "self_attn.o_proj", "gate_proj": "mlp.gate_proj", "up_proj": "mlp.up_proj",
+    "down_proj": "mlp.down_proj",
+}  # fmt: skip
+
+
+def mlx_config(
+    cfg: TrainConfig,
+    *,
+    model: str,
+    data: str,
+    adapter_path: str,
+    train_examples: int,
+    resume_adapter: str | None = None,
+    iters_done: int = 0,
+) -> dict[str, Any]:
+    """mlx-lm settings for the Mac runs (3B, 1.5B; slice 4.4), matching the Kaggle run: same
+    rank, alpha (mlx-lm's ``scale`` is alpha/rank), layers, effective batch, learning rate
+    with linear decay after warm-up, one epoch, loss on the answer only (``mask_prompt``
+    starts the loss where ``answer_only_labels`` does). mlx-lm counts ``iters`` in batches
+    and the schedule in optimiser updates. A resume after a memory-guard stop continues the
+    schedule from the update it had reached."""
+    total_iters = math.ceil(train_examples / cfg.batch_size)
+    updates = math.ceil(total_iters / cfg.grad_accum)
+    warmup = round(cfg.warmup_ratio * updates)
+    done = iters_done // cfg.grad_accum
+    decay = updates - warmup
+    if done >= warmup:
+        schedule: dict[str, Any] = {
+            "name": "linear_schedule",
+            "arguments": [cfg.learning_rate * (updates - done) / decay, 0.0, updates - done],
+        }
+    else:
+        schedule = {"name": "linear_schedule", "arguments": [cfg.learning_rate, 0.0, decay],
+                    "warmup": warmup - done,
+                    "warmup_init": cfg.learning_rate * done / warmup}  # fmt: skip
+        if not done:
+            schedule.pop("warmup_init")
+    config: dict[str, Any] = {
+        "model": model,
+        "data": data,
+        "adapter_path": adapter_path,
+        "train": True,
+        "fine_tune_type": "lora",
+        "mask_prompt": True,
+        "num_layers": -1,
+        "lora_parameters": {"rank": cfg.lora_r, "scale": cfg.lora_alpha / cfg.lora_r,
+                            "dropout": cfg.lora_dropout,
+                            "keys": [MLX_KEYS[m] for m in cfg.target_modules]},  # fmt: skip
+        "optimizer": "adam",
+        "batch_size": cfg.batch_size,
+        "grad_accumulation_steps": cfg.grad_accum,
+        "iters": total_iters - iters_done,
+        "lr_schedule": schedule,
+        "learning_rate": cfg.learning_rate,
+        "max_seq_length": cfg.max_seq_length,
+        "grad_checkpoint": True,
+        "save_every": cfg.save_steps * cfg.grad_accum,
+        "steps_per_report": cfg.logging_steps * cfg.grad_accum,
+        "steps_per_eval": cfg.save_steps * cfg.grad_accum * 4,
+        "val_batches": 25,
+        "seed": cfg.seed,
+    }
+    if resume_adapter:
+        config["resume_adapter_file"] = resume_adapter
+    return config

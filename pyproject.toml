@@ -14,6 +14,7 @@ dependencies = [
     "PyMySQL",
     "sqlparse",
     "nltk",
+    "mlx-lm>=0.32.2",
 ]
 
 [dependency-groups]
