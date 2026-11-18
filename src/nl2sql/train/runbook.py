@@ -243,9 +243,12 @@ def mlx_config(
         "fine_tune_type": "lora",
         "mask_prompt": True,
         "num_layers": -1,
-        "lora_parameters": {"rank": cfg.lora_r, "scale": cfg.lora_alpha / cfg.lora_r,
-                            "dropout": cfg.lora_dropout,
-                            "keys": [MLX_KEYS[m] for m in cfg.target_modules]},  # fmt: skip
+        "lora_parameters": {
+            "rank": cfg.lora_r,
+            "scale": cfg.lora_alpha / cfg.lora_r,
+            "dropout": cfg.lora_dropout,
+            "keys": [MLX_KEYS[m] for m in cfg.target_modules],
+        },  # fmt: skip
         "optimizer": "adam",
         "batch_size": cfg.batch_size,
         "grad_accumulation_steps": cfg.grad_accum,
