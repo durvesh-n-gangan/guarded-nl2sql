@@ -42,9 +42,11 @@ def _write_jsonl(path: Path, rows: Sequence[dict[str, Any]]) -> None:
 
 
 # Held-out mix for checkpoint selection (mle-reviewer, 19 Nov): mostly execution-scored reads
-# and writes, refusals and clarifications as a guard, few examples per source database.
+# and writes, refusals and clarifications as a guard, a capped number per source database
+# and category. The validation reads come from only 5 Spider databases, so the cap limits
+# domination but cannot add variety; final numbers come from the test sets, not from this.
 HELDOUT_SHARES = {"read": 0.4, "write": 0.4, "refuse": 0.1, "clarify": 0.1}
-MAX_PER_DB = 6
+MAX_PER_DB = 12  # per source database and category
 
 
 def _key(seed: int, salt: str, example_id: str) -> str:
@@ -53,7 +55,7 @@ def _key(seed: int, salt: str, example_id: str) -> str:
 
 def _heldout(val: Sequence[Example], size: int, seed: int) -> list[Example]:
     """A fixed, stratified draw: category quotas first, at most ``MAX_PER_DB`` per source
-    database, then any shortfall filled from what is left in hash order."""
+    database and category, then any shortfall filled from what is left in hash order."""
     ordered = sorted(val, key=lambda e: _key(seed, "heldout", e.id))
     per_db: Counter[str] = Counter()
     chosen: list[Example] = []
@@ -62,10 +64,11 @@ def _heldout(val: Sequence[Example], size: int, seed: int) -> list[Example]:
         for e in pool:
             if n <= 0 or len(chosen) >= size:
                 return
-            if e in chosen or per_db[base_db(e)] >= MAX_PER_DB:
+            slot = f"{base_db(e)}|{e.category}"
+            if e in chosen or per_db[slot] >= MAX_PER_DB:
                 continue
             chosen.append(e)
-            per_db[base_db(e)] += 1
+            per_db[slot] += 1
             n -= 1
 
     for category, share in HELDOUT_SHARES.items():

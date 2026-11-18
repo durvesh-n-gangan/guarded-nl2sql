@@ -139,11 +139,23 @@ def test_export_shuffles_stratifies_and_records_provenance(root: Path, tmp_path:
     order = [json.loads(line)["id"] for line in (out / "index.jsonl").read_text().splitlines()]
     assert order[:30] != [e.id for e in train]  # shuffled, not grouped
     assert sorted(order[:30]) == sorted(e.id for e in train)
-    # one shared database: the cap of 6 stops the draw after 4 reads (quota) and 2 writes
-    assert m["heldout_rule"]["by_category"] == {"read": 4, "write": 2}
-    assert m["counts"]["heldout"] == 6
+    # quotas 4/4/1/1; there is no refusal, so its slot is filled from what is left (a write)
+    assert m["heldout_rule"]["by_category"] == {"read": 4, "write": 5, "clarify": 1}
+    assert m["counts"]["heldout"] == 10
     assert len(m["system_prompt_sha256"]) == 64
     assert m["schema_format"].startswith("compact")
     assert m["databases"]["count"] == 1
     assert set(m["heldout_dbs"]) == {"singer.sqlite"}
     assert sum(m["dropped"].values()) > 0
+
+
+def test_the_held_out_draw_caps_each_database_and_category(root: Path, tmp_path: Path) -> None:
+    from nl2sql.train import export as export_module
+
+    final = tmp_path / "final"
+    final.mkdir()
+    val = [ex(f"r{i:02d}", "singer") for i in range(40)]
+    (final / "train.jsonl").write_text(ex("t", "singer").to_json() + "\n")
+    (final / "val.jsonl").write_text("\n".join(e.to_json() for e in val) + "\n")
+    m = export(final, root, tmp_path / "k", seed=1, drop_share=0.0, heldout_size=30)
+    assert m["counts"]["heldout"] == export_module.MAX_PER_DB  # one database, one category
