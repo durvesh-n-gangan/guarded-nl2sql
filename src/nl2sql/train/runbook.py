@@ -16,6 +16,7 @@ libraries.
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field
@@ -78,7 +79,14 @@ class TrainConfig:
         return SIZES[self.size]
 
     def as_dict(self) -> dict[str, Any]:
-        return {**asdict(self), "model_id": self.model_id}
+        """JSON-native values (lists, not tuples), so a record read back from run_record.json
+        compares equal to a fresh one (fresh review, 19 Nov)."""
+        plain: dict[str, Any] = _plain({**asdict(self), "model_id": self.model_id})
+        return plain
+
+
+def _plain(value: Any) -> Any:
+    return json.loads(json.dumps(value, default=str))
 
 
 def check_answer_mask(
@@ -129,12 +137,37 @@ def code_sha256(code: Path, *, relative_to: Path) -> str:
     return hashlib.sha256(lines.encode()).hexdigest()
 
 
+RESUME_KEYS = ("config", "train_sha256", "code_sha256", "base_revision")
+
+
 def same_run(previous: dict[str, Any], current: dict[str, Any]) -> list[str]:
     """The keys that differ between a checkpoint's run record and this session's: a resume is
-    refused unless settings, data and code are all the same."""
-    return [
-        k for k in ("config", "train_sha256", "code_sha256") if previous.get(k) != current.get(k)
-    ]
+    refused unless settings, data, code and base model revision are all the same. Both sides
+    are compared as JSON, the form in which the previous one was saved."""
+    old, new = _plain(previous), _plain(current)
+    return [k for k in RESUME_KEYS if old.get(k) != new.get(k)]
+
+
+def newest_checkpoint(roots: Sequence[Path]) -> tuple[Path, Path] | None:
+    """The checkpoint with the highest step over several attached runs, and the run folder it
+    is in. Steps are compared as numbers (checkpoint-100 is newer than checkpoint-50)."""
+    found = [(int(c.name.split("-")[1]), c, r) for r in roots if (c := latest_checkpoint(r))]
+    if not found:
+        return None
+    _, checkpoint, root = max(found, key=lambda f: f[0])
+    return checkpoint, root
+
+
+def tokenize_example(tokenizer: ChatTokenizer, messages: list[dict[str, str]]) -> dict[str, Any]:
+    """One training item built here, not by the trainer: the model's own chat template, labels
+    on the answer and its end-of-turn token only. Handing the trainer finished input_ids and
+    labels keeps library versions from adding tokens or changing the mask."""
+    labels = check_answer_mask(tokenizer, messages)
+    input_ids = tokenizer.apply_chat_template(
+        messages, tokenize=True, add_generation_prompt=False, return_dict=False
+    )
+    return {"input_ids": list(input_ids), "attention_mask": [1] * len(input_ids),
+            "labels": labels}  # fmt: skip
 
 
 def latest_checkpoint(folder: Path) -> Path | None:

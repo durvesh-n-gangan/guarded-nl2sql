@@ -14,7 +14,9 @@ from nl2sql.train.runbook import (
     check_answer_mask,
     code_sha256,
     latest_checkpoint,
+    newest_checkpoint,
     same_run,
+    tokenize_example,
 )
 
 NOTEBOOK = Path(__file__).resolve().parents[2] / "notebooks" / "kaggle_train.ipynb"
@@ -146,11 +148,30 @@ def test_the_code_hash_matches_the_export_recipe(tmp_path: Path) -> None:
     assert code_sha256(code, relative_to=tmp_path) != first
 
 
-def test_a_resume_must_use_the_same_settings_data_and_code() -> None:
-    old = {"config": {"size": "7b", "lora_r": 16}, "train_sha256": "a", "code_sha256": "c"}
-    assert same_run(old, dict(old)) == []
-    new = {"config": {"size": "1.5b", "lora_r": 16}, "train_sha256": "b", "code_sha256": "c"}
-    assert same_run(old, new) == ["config", "train_sha256"]
+def test_a_resume_must_use_the_same_settings_data_code_and_base() -> None:
+    record = {"config": TrainConfig(size="7b").as_dict(), "train_sha256": "a",
+              "code_sha256": "c", "base_revision": "r1", "versions": {"trl": "1"}}  # fmt: skip
+    saved = json.loads(json.dumps(record))  # what the next session reads from run_record.json
+    assert same_run(saved, record) == []  # a tuple saved as a list is the same setting
+    changed = record | {"config": TrainConfig(size="1.5b").as_dict(), "train_sha256": "b",
+                        "base_revision": "r2", "versions": {"trl": "2"}}  # fmt: skip
+    assert same_run(saved, changed) == ["config", "train_sha256", "base_revision"]
+
+
+def test_the_newest_checkpoint_is_chosen_by_step_across_attached_runs(tmp_path: Path) -> None:
+    first, second = tmp_path / "v1" / "ckpt", tmp_path / "v2" / "ckpt"
+    for root, steps in ((first, (50, 100)), (second, (50,))):
+        for n in steps:
+            (root / f"checkpoint-{n}").mkdir(parents=True)
+    assert newest_checkpoint([second, first]) == (first / "checkpoint-100", first)
+    assert newest_checkpoint([tmp_path / "none"]) is None
+
+
+def test_the_notebook_builds_its_own_answer_only_labels() -> None:
+    item = tokenize_example(ChatMLTokenizer(), MESSAGES)
+    assert item["labels"] == check_answer_mask(ChatMLTokenizer(), MESSAGES)
+    assert len(item["input_ids"]) == len(item["labels"]) == len(item["attention_mask"])
+    assert set(item["attention_mask"]) == {1}
 
 
 def test_the_kaggle_notebook_parses_and_has_every_required_step() -> None:
@@ -161,12 +182,15 @@ def test_the_kaggle_notebook_parses_and_has_every_required_step() -> None:
         ast.parse("\n".join(lines))
     text = "\n".join(code)
     assert "TIMING" not in text  # no separate timing run (user, 19 Nov)
-    for step in ("batch_options", "check_answer_mask", "train_on_responses_only",
+    assert "train_on_responses_only" not in text  # labels are built by tokenize_example
+    for step in ("batch_options", "check_answer_mask", "tokenize_example", "newest_checkpoint",
                  "resume_from_checkpoint", "latest_checkpoint", "OutOfMemoryError",
                  "save_steps", "fp16", "/kaggle/working", 'CUDA_VISIBLE_DEVICES"] = "0"',
                  "get_train_dataloader", "same_run", "code_sha256", "max_seq_length",
-                 "_commit_hash", "pip freeze", "reset_peak_memory_stats", "isfinite",
+                 "pip freeze", "reset_peak_memory_stats", "isfinite", "previous[\"layout\"]",
                  "save_steps", "fp16", "/kaggle/working", 'RESUME_FROM = "auto"',
-                 "starting a fresh run", "retry"):  # fmt: skip
+                 "starting a fresh run", "retry", "T0", "sessions", "base_revision",
+                 "DataCollatorForSeq2Seq", "empty_cache", "padding_free",
+                 "invalidate_caches", "cannot pin the base revision"):  # fmt: skip
         assert step in text, step
     assert "bf16=True" not in text  # the T4 has no bfloat16
