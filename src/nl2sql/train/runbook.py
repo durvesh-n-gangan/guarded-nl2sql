@@ -1,0 +1,185 @@
+"""Settings and checks for the training runs (PLAN.md §6; slice 4.2).
+
+Pure Python, so the same code runs in the Kaggle notebook (7B, and the 1.5B calibration run)
+and on the Mac (3B and 1.5B with mlx-lm, slice 4.4), and is tested here without the training
+libraries.
+
+- ``TrainConfig``: QLoRA rank 16, alpha 32, attention and MLP projections, 4-bit base, one
+  epoch; the base models come from Qwen's official Hugging Face pages only.
+- ``check_answer_mask``: on the real tokenizer, only the answer (and its end-of-turn token)
+  carries loss, and the trainer's labels agree. The notebook stops if this fails: a
+  mismatched template or mask is the reported cause of "worse than base" fine-tunes.
+- ``latest_checkpoint``: where to resume after a session ends (12 h on Kaggle).
+- ``timing_report``: the PLAN §6 timing gate, run on 200 examples before anything else.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import math
+import re
+from collections.abc import Sequence
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any, Protocol
+
+from nl2sql.train.prompt import IGNORE, answer_only_labels
+
+SIZES = {
+    "7b": "Qwen/Qwen2.5-Coder-7B-Instruct",
+    "3b": "Qwen/Qwen2.5-Coder-3B-Instruct",
+    "1.5b": "Qwen/Qwen2.5-Coder-1.5B-Instruct",
+}
+SESSION_MARGIN = 0.85  # plan for 85% of a session: loading, checkpoint writes, slow starts
+
+
+END_OF_TURN = "<|im_end|>"  # Qwen2.5's end-of-turn token: it must carry loss, or the model
+# never learns to stop (mle-reviewer, 4.2)
+
+
+class ChatTokenizer(Protocol):
+    def apply_chat_template(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        tokenize: bool,
+        add_generation_prompt: bool,
+        return_dict: bool = ...,
+    ) -> list[int]: ...
+
+    def decode(self, ids: list[int]) -> str: ...
+
+
+@dataclass(frozen=True)
+class TrainConfig:
+    size: str
+    lora_r: int = 16
+    lora_alpha: int = 32
+    lora_dropout: float = 0.0
+    target_modules: tuple[str, ...] = field(
+        default=("q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj")
+    )
+    load_in_4bit: bool = True
+    epochs: int = 1
+    learning_rate: float = 2e-4
+    lr_scheduler: str = "linear"
+    warmup_ratio: float = 0.03
+    batch_size: int = 4
+    grad_accum: int = 4  # 16 examples per optimiser step
+    max_seq_length: int = 4096  # longest training example is about 2.5k tokens (4.1 review)
+    save_steps: int = 100  # about 425 steps per epoch: a few checkpoints to score (PLAN §6)
+    logging_steps: int = 10
+    seed: int = 20261119
+    timing_examples: int = 200
+
+    def __post_init__(self) -> None:
+        if self.size not in SIZES:
+            raise ValueError(f"unknown size {self.size!r}; expected one of {sorted(SIZES)}")
+
+    @property
+    def model_id(self) -> str:
+        return SIZES[self.size]
+
+    def as_dict(self) -> dict[str, Any]:
+        return {**asdict(self), "model_id": self.model_id}
+
+
+def check_answer_mask(
+    tokenizer: ChatTokenizer,
+    messages: list[dict[str, str]],
+    *,
+    trainer_labels: Sequence[int] | None = None,
+) -> list[int]:
+    """The expected labels for one conversation; raises if the loss is not exactly on the answer
+    and its end-of-turn token.
+
+    ``messages`` ends with the assistant turn. With ``trainer_labels`` (what the trainer's
+    data loader actually yields for the same example), they must agree token for token and in
+    length; only trailing padding (ignored labels) may follow."""
+    prompt_ids = tokenizer.apply_chat_template(
+        messages[:-1], tokenize=True, add_generation_prompt=True, return_dict=False
+    )
+    full_ids = tokenizer.apply_chat_template(
+        messages, tokenize=True, add_generation_prompt=False, return_dict=False
+    )
+    labels = answer_only_labels(prompt_ids, full_ids)
+    kept = tokenizer.decode([t for t in labels if t != IGNORE])
+    answer = messages[-1]["content"]
+    if not kept.startswith(answer):
+        raise ValueError(f"the loss does not start at the answer: {kept[:80]!r}")
+    if END_OF_TURN not in kept[len(answer) :]:
+        raise ValueError(f"the end-of-turn token carries no loss: {kept[-40:]!r}")
+    if trainer_labels is not None:
+        got = list(trainer_labels)
+        while got and got[-1] == IGNORE and len(got) > len(labels):
+            got.pop()
+        if len(got) != len(labels):
+            raise ValueError(f"trainer labels have length {len(got)}, expected {len(labels)}")
+        if got != labels:
+            first = next(i for i, (a, b) in enumerate(zip(got, labels, strict=True)) if a != b)
+            raise ValueError(f"the trainer labels differ from the expected mask at token {first}")
+    return labels
+
+
+def code_sha256(code: Path, *, relative_to: Path) -> str:
+    """One hash over the bundled Python files; the export script and the notebook both use it,
+    so the notebook can prove it runs the exported code."""
+    files = sorted(code.rglob("*.py"))
+    lines = "".join(
+        f"{p.relative_to(relative_to).as_posix()}:{hashlib.sha256(p.read_bytes()).hexdigest()}\n"
+        for p in files
+    )
+    return hashlib.sha256(lines.encode()).hexdigest()
+
+
+def same_run(previous: dict[str, Any], current: dict[str, Any]) -> list[str]:
+    """The keys that differ between a checkpoint's run record and this session's: a resume is
+    refused unless settings, data and code are all the same."""
+    return [
+        k for k in ("config", "train_sha256", "code_sha256") if previous.get(k) != current.get(k)
+    ]
+
+
+def latest_checkpoint(folder: Path) -> Path | None:
+    if not folder.is_dir():
+        return None
+    found = [
+        (int(m.group(1)), p)
+        for p in folder.iterdir()
+        if p.is_dir() and (m := re.fullmatch(r"checkpoint-(\d+)", p.name))
+    ]
+    return max(found)[1] if found else None
+
+
+def timing_report(
+    *,
+    examples: int,
+    seconds: float,
+    token_lengths: Sequence[int],
+    full_examples: int,
+    session_hours: float,
+    full_tokens: int | None = None,
+) -> dict[str, Any]:
+    """Projections from the timing run, by examples and (better, since example sizes vary) by
+    tokens, with ``token_lengths`` taken over the timed examples."""
+    if seconds <= 0:
+        raise ValueError("seconds must be positive")
+    per_hour = examples / seconds * 3600
+    projected = full_examples / per_hour
+    lengths = sorted(token_lengths)
+    extra: dict[str, Any] = {}
+    if full_tokens is not None:
+        tps = sum(lengths) / seconds
+        extra = {"tokens_per_second": round(tps, 1),
+                 "projected_hours_by_tokens": full_tokens / tps / 3600,
+                 "full_tokens": full_tokens}  # fmt: skip
+    return extra | {
+        "examples": examples,
+        "seconds": round(seconds, 1),
+        "examples_per_hour": round(per_hour, 1),
+        "projected_hours": round(projected, 2),
+        "sessions_needed": math.ceil(projected / (session_hours * SESSION_MARGIN)),
+        "tokens_p50": lengths[len(lengths) // 2],
+        "tokens_p95": lengths[min(len(lengths) - 1, int(len(lengths) * 0.95))],
+        "tokens_max": lengths[-1],
+    }

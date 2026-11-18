@@ -7,12 +7,15 @@ Output in data/kaggle/ (gitignored; never committed). See nl2sql.train.export.
 
 from __future__ import annotations
 
+import hashlib
 import json
+import shutil
 from datetime import UTC, datetime
 from pathlib import Path
 
 from nl2sql.evaluation.manifest import git_state
 from nl2sql.train.export import export
+from nl2sql.train.runbook import code_sha256
 
 REPO = Path(__file__).resolve().parents[1]
 DATA = REPO / "data"
@@ -25,8 +28,17 @@ def main() -> int:
     out = DATA / "kaggle"
     manifest = export(DATA / "final", DATA, out, seed=SEED, drop_share=DROP_SHARE,
                       heldout_size=HELDOUT)  # fmt: skip
+    # The notebooks import the project's pure-Python helpers from the uploaded folder (4.2).
+    code = out / "code" / "nl2sql"
+    shutil.rmtree(code, ignore_errors=True)
+    shutil.copytree(REPO / "src" / "nl2sql", code, ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.copyfile(REPO / "notebooks" / "kaggle_train.ipynb", out / "kaggle_train.ipynb")
+    notebook = out / "kaggle_train.ipynb"
     commit, dirty = git_state(REPO)
     manifest |= {"code_commit": commit, "code_dirty": dirty,
+                 "code_files": len(list(code.rglob("*.py"))),
+                 "code_sha256": code_sha256(code, relative_to=out),
+                 "notebook_sha256": hashlib.sha256(notebook.read_bytes()).hexdigest(),
                  "created": datetime.now(UTC).isoformat(timespec="seconds")}  # fmt: skip
     (out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     print(json.dumps({k: manifest[k] for k in ("prompt_version", "counts", "code_dirty")}))
