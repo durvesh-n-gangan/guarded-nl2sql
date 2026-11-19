@@ -1,0 +1,82 @@
+"""Spider dev as a public comparison point (phase 4, after slice 4.3).
+
+Each dev question is put in the deployed prompt (prompt-v2, every optional part present) and
+scored like a held-out read: the answer and the gold query both run through ``run_read``
+(gate, read-only connection, authorizer, deadline) and must return the same rows. This is
+execution accuracy measured with this project's executor, not the official Spider evaluator
+(not downloaded), so it is close to, not identical with, the papers' "EX" numbers. A gold query
+the executor will not run (for example a function outside the gate's allow-list) is set aside
+and counted, never scored as the model's fault. None of the 20 dev databases is in the
+training data (checked 19 Nov against data/final).
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from collections.abc import Sequence
+from pathlib import Path
+
+from nl2sql.executor.sqlite_read import ReadRefused, run_read
+from nl2sql.train.heldout import HeldoutItem
+from nl2sql.train.prompt import build_prompt
+
+
+def load_spider_dev(dev_json: Path, root: Path, database_rel: str) -> list[HeldoutItem]:
+    """``database_rel`` is the Spider ``database`` folder relative to ``root``."""
+    items = []
+    for n, row in enumerate(json.loads(dev_json.read_text(encoding="utf-8"))):
+        db_id = row["db_id"]
+        if not db_id or "/" in db_id or "\\" in db_id or db_id.startswith("."):
+            raise ValueError(f"entry {n}: db_id {db_id!r} leaves the database folder")
+        rel = f"{database_rel}/{db_id}/{db_id}.sqlite"
+        if not (root / rel).resolve().is_relative_to((root / database_rel).resolve()):
+            raise ValueError(f"entry {n}: db_id {db_id!r} leads out of the database folder")
+        system, user = build_prompt(root / rel, row["question"])
+        items.append(HeldoutItem(
+            id=f"spider-dev-{n}", db_path=rel, category="read", write_kind=None, action="sql",
+            messages=({"role": "system", "content": system}, {"role": "user", "content": user}),
+            target=row["query"],
+        ))  # fmt: skip
+    return items
+
+
+def split_runnable(
+    items: Sequence[HeldoutItem], root: Path
+) -> tuple[list[HeldoutItem], dict[str, str]]:
+    """The items whose gold query runs through the executor, and why each other one does not."""
+    runnable, broken = [], {}
+    for item in items:
+        try:
+            run_read(root / item.db_path, item.target)
+        except ReadRefused as exc:
+            broken[item.id] = str(exc) or type(exc).__name__
+        else:
+            runnable.append(item)
+    return runnable, broken
+
+
+# where a bare query ends: a blank line, or a line opening a sentence (not "From", "Where": a
+# query written in title case must not be cut)
+PROSE = re.compile(r"\n\s*\n|\n(?=(?:This|It|Here|Note|The|Explanation|In|We|I)\b)")
+
+
+def lenient_sql(raw: str) -> str | None:
+    """A second, lenient reading of an answer outside the output contract, for untuned models
+    that answer with a bare or fenced query, often with a sentence around it, instead of one
+    ``SQL:`` line. Takes the first fenced block if there is one, else the text from the first
+    line that starts with SELECT or WITH; keeps the first statement (up to ";"). Only a read is
+    accepted; the result is put back in contract form and must still pass the gate and the
+    executor. Reported beside the strict score, never instead of it. Known noise: a ";" inside
+    a string literal cuts the query short (it then fails, never passes wrongly by itself)."""
+    fenced = re.search(r"```[a-zA-Z]*\n?(.*?)```", raw, flags=re.DOTALL)
+    text = fenced.group(1) if fenced else raw
+    text = re.sub(r"^\s*SQL:\s*", "", text)
+    start = re.search(r"^\s*(select|with)\b", text, flags=re.IGNORECASE | re.MULTILINE)
+    if start is None:
+        return None
+    text = text[start.start() :].split(";")[0]
+    if not fenced:  # a bare query ends at the first blank line or at prose after it
+        text = re.split(PROSE, text)[0]
+    text = " ".join(text.split())
+    return f"SQL: {text}" if text else None

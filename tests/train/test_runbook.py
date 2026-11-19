@@ -196,6 +196,17 @@ def test_the_kaggle_notebook_parses_and_has_every_required_step() -> None:
     assert "bf16=True" not in text  # the T4 has no bfloat16
 
 
+def test_the_kaggle_notebook_reports_validation_loss_at_every_checkpoint() -> None:
+    """The 19 Nov Kaggle runs logged training loss only (the Mac runs also logged validation
+    loss); every later run computes it on valid.jsonl at each saved checkpoint."""
+    nb = json.loads(NOTEBOOK.read_text())
+    text = "\n".join("".join(c["source"]) for c in nb["cells"] if c["cell_type"] == "code")
+    for step in ('f"{DATA}/valid.jsonl"', 'manifest["outputs"]["valid.jsonl"]',
+                 "eval_dataset=valid", "eval_steps=cfg.save_steps", '"eval_loss"',
+                 "prediction_loss_only=True"):  # fmt: skip
+        assert step in text, step
+
+
 def test_the_mac_run_uses_the_same_settings_as_kaggle() -> None:
     from nl2sql.train.runbook import mlx_config
 

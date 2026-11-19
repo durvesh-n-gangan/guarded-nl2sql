@@ -2,7 +2,7 @@
 
     uv run python scripts/score_heldout.py --run mlx-1.5b-lr1e-04            # every checkpoint
     uv run python scripts/score_heldout.py --run kaggle-7b --steps 250,426
-    uv run python scripts/score_heldout.py --run mlx-3b --limit 2             # smoke: 2 per category
+    uv run python scripts/score_heldout.py --run mlx-3b --limit 2             # smoke test
     uv run python scripts/score_heldout.py --run all --choose-only           # re-choose only
     scripts/score_heldout.sh                                                  # all, memory-guarded
 
@@ -41,6 +41,7 @@ import platform
 import re
 import shutil
 import time
+from collections.abc import Callable
 from datetime import UTC, datetime
 from importlib.metadata import version
 from pathlib import Path
@@ -56,6 +57,7 @@ from nl2sql.train.heldout import (
     summarise,
 )
 from nl2sql.train.peft_mlx import check_complete, mlx_adapter_config, mlx_name
+from nl2sql.train.spider_eval import lenient_sql
 
 REPO = Path(__file__).resolve().parents[1]
 DATA = REPO / "data" / "kaggle"
@@ -65,6 +67,9 @@ MAX_TOKENS = 400  # the longest held-out target is far shorter; hitting it is re
 GENERATION = {"sampler": "greedy (temperature 0)", "max_tokens": MAX_TOKENS,
               "prompt": "tokenizer chat template, add_generation_prompt=True"}  # fmt: skip
 RUNS = ("kaggle-7b", "kaggle-1.5b", "mlx-3b", "mlx-1.5b", "mlx-1.5b-lr1e-04")
+# Untuned bases (no adapter, scored as "step 0"): the same 4-bit base the paired run was
+# trained from, so base and fine-tuned differ only by the adapter.
+BASES = {"base-7b": "kaggle-7b", "base-3b": "mlx-3b", "base-1.5b": "mlx-1.5b-lr1e-04"}
 CODE = ("src/nl2sql/train/heldout.py", "src/nl2sql/train/peft_mlx.py",
         "scripts/score_heldout.py", "src/nl2sql/evaluation/scoring.py",
         "src/nl2sql/data/own_writes.py", "src/nl2sql/contract.py")  # fmt: skip
@@ -85,6 +90,7 @@ def inside(path: Path, root: Path) -> Path:
 
 def base_model(run: str) -> tuple[Path, str]:
     """The 4-bit MLX base the run's adapters belong to, and its pinned revision."""
+    run = BASES.get(run, run)
     folder = ADAPTERS / run
     if run.startswith("kaggle-"):
         manifest = json.loads((folder / "run_manifest.json").read_text())
@@ -99,11 +105,14 @@ def base_model(run: str) -> tuple[Path, str]:
     return path, revision
 
 
-def checkpoints(run: str) -> tuple[dict[int, Path], dict[int, int]]:
+def checkpoints(run: str) -> tuple[dict[int, Path | None], dict[int, int]]:
     """Optimiser step -> adapter weights file for every saved checkpoint of the run, and, for
-    the Mac runs, step -> mlx-lm iterations."""
+    the Mac runs, step -> mlx-lm iterations. An untuned base has one "checkpoint": step 0,
+    no adapter."""
+    if run in BASES:
+        return {0: None}, {}
     folder = ADAPTERS / run
-    found: dict[int, Path] = {}
+    found: dict[int, Path | None] = {}
     iters: dict[int, int] = {}
     if run.startswith("kaggle-"):
         for p in (folder / "ckpt").glob("checkpoint-*"):
@@ -156,8 +165,11 @@ def check_data(manifest: dict[str, Any]) -> None:
 
 def check_gold(items: list[HeldoutItem]) -> None:
     prefix = {"sql": "SQL", "refuse": "REFUSE", "clarify": "CLARIFY"}
-    bad = [i.id for i in items
-           if not score_answer(i, f"{prefix[i.action]}: {i.target}", DATA / "dbs").correct]
+    bad = [
+        i.id
+        for i in items
+        if not score_answer(i, f"{prefix[i.action]}: {i.target}", DATA / "dbs").correct
+    ]
     if bad:  # fmt: skip
         raise SystemExit(f"{len(bad)} targets do not score correct against themselves: {bad[:5]}")
 
@@ -168,22 +180,28 @@ def base_files(base: Path) -> dict[str, str]:
     return {n: sha256(base / n) for n in names if n != "model.safetensors.index.json"}
 
 
-def score_checkpoint(run: str, step: int, weights: Path, items: list[HeldoutItem],
+def score_checkpoint(run: str, step: int, weights: Path | None, items: list[HeldoutItem],
                      summary_extra: dict[str, Any], manifest: dict[str, Any],
-                     out: Path) -> dict[str, Any]:  # fmt: skip
+                     out: Path, root: Path = DATA / "dbs",
+                     verify: Callable[[], None] | None = None) -> dict[str, Any]:  # fmt: skip
     from mlx_lm import load, stream_generate
     from mlx_lm.sample_utils import make_sampler
 
     base, _ = base_model(run)
     layers = json.loads((base / "config.json").read_text())["num_hidden_layers"]
-    adapter = mlx_adapter(run, weights, OUT / "_adapters" / run / f"step-{step}", layers)
-    model, tokenizer = load(str(base), adapter_path=str(adapter),
+    adapter = (
+        None
+        if weights is None
+        else mlx_adapter(run, weights, OUT / "_adapters" / run / f"step-{step}", layers)
+    )
+    model, tokenizer = load(str(base), adapter_path=None if adapter is None else str(adapter),
                             tokenizer_config={"trust_remote_code": False})[:2]  # fmt: skip
     sampler = make_sampler(temp=0.0)
     rows, verdicts, start = [], [], time.time()
     for item in items:
-        prompt = tokenizer.apply_chat_template(list(item.messages), tokenize=True,
-                                               add_generation_prompt=True, return_dict=False)
+        prompt = tokenizer.apply_chat_template(
+            list(item.messages), tokenize=True, add_generation_prompt=True, return_dict=False
+        )
         if not (isinstance(prompt, list) and all(isinstance(t, int) for t in prompt)):
             raise SystemExit("the chat template did not return token ids")  # fmt: skip
         text, finish, t0 = "", None, time.time()
@@ -191,7 +209,7 @@ def score_checkpoint(run: str, step: int, weights: Path, items: list[HeldoutItem
                                         sampler=sampler):  # fmt: skip
             text += response.text
             finish = response.finish_reason
-        verdict = score_answer(item, text, DATA / "dbs")
+        verdict = score_answer(item, text, root)
         verdicts.append(verdict)
         rows.append({"id": item.id, "category": item.category, "output": text,
                      "finish": finish, "outcome": verdict.outcome, "detail": verdict.detail,
@@ -199,16 +217,45 @@ def score_checkpoint(run: str, step: int, weights: Path, items: list[HeldoutItem
     summary = summarise(verdicts) | summary_extra | {
         "run": run, "step": step,
         "hit_max_tokens": sum(r["finish"] == "length" for r in rows),
-        "converted_adapter_sha256": sha256(adapter / "adapters.safetensors"),
+        "converted_adapter_sha256": None if adapter is None
+        else sha256(adapter / "adapters.safetensors"),
         "seconds": round(time.time() - start),
         "finished": datetime.now(UTC).isoformat(timespec="seconds"),
     }  # fmt: skip
-    check_data(manifest)  # before the record exists: a score never stands on changed data
-    summary["heldout_dbs_verified"] = True
+    # before the record exists: a score never stands on changed data
+    (verify or (lambda: check_data(manifest)))()
+    summary["heldout_dbs_verified" if verify is None else "dbs_verified"] = True
     out.mkdir(parents=True, exist_ok=True)
     (out / f"step-{step}.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
     (out / f"step-{step}.json").write_text(json.dumps(summary, indent=2))
     return summary
+
+
+def add_lenient(out: Path, step: int, items: list[HeldoutItem], root: Path) -> None:
+    """Untuned bases often answer a read with a bare or fenced query instead of one "SQL:" line.
+    Beside the strict count, record how many would be correct if such reads were accepted
+    (spider_eval.lenient_sql; the re-read query still runs through the executor). Computed
+    from the saved answers, so nothing is generated again. Never replaces the strict score."""
+    record = out / f"step-{step}.json"
+    summary = json.loads(record.read_text())
+    rows = [json.loads(line) for line in (out / f"step-{step}.jsonl").read_text().splitlines()]
+    by_id = {i.id: i for i in items}
+    correct = unrecovered = 0
+    for row in rows:
+        if row["outcome"] == "correct":
+            correct += 1
+        elif row["outcome"] == "contract" and (fixed := lenient_sql(row["output"])):
+            v = score_answer(by_id[row["id"]], fixed, root)
+            row["lenient_outcome"] = v.outcome
+            correct += v.correct
+        elif row["outcome"] == "contract":
+            unrecovered += 1
+    (out / f"step-{step}.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    summary["lenient"] = {"correct": correct, "total": len(rows),
+                          "contract_answers_not_recovered": unrecovered,
+                          "rule": "reads outside the contract re-read by "
+                          "spider_eval.lenient_sql, still run through the executor"}  # fmt: skip
+    record.write_text(json.dumps(summary, indent=2))
 
 
 def stratified(items: list[HeldoutItem], per_category: int) -> list[HeldoutItem]:
@@ -217,11 +264,14 @@ def stratified(items: list[HeldoutItem], per_category: int) -> list[HeldoutItem]
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--run", choices=[*RUNS, "all"], required=True)
+    parser.add_argument("--run", choices=[*RUNS, *BASES, "all", "bases"], required=True)
     parser.add_argument("--steps", default="all", help="comma-separated steps, or all")
     parser.add_argument("--limit", type=int, help="smoke test: first N examples per category")
-    parser.add_argument("--choose-only", action="store_true",
-                        help="recompute choice.json from existing records, scoring nothing")
+    parser.add_argument(
+        "--choose-only",
+        action="store_true",
+        help="recompute choice.json from existing records, scoring nothing",
+    )
     args = parser.parse_args()
     manifest = json.loads((DATA / "manifest.json").read_text())
     check_data(manifest)
@@ -230,7 +280,7 @@ def main() -> int:
     if args.limit:
         items = stratified(items, args.limit)
     commit, dirty = git_state(REPO)
-    for run in RUNS if args.run == "all" else (args.run,):
+    for run in {"all": RUNS, "bases": tuple(BASES)}.get(args.run, (args.run,)):
         base, revision = base_model(run)
         found, iters = checkpoints(run)
         steps = list(found) if args.steps == "all" else [int(s) for s in args.steps.split(",")]
@@ -238,7 +288,8 @@ def main() -> int:
         common = {
             "base_model": str(base.relative_to(REPO)), "base_revision": revision,
             "base_files": base_files(base),
-            "trained_on": "bitsandbytes NF4 4-bit (Kaggle)" if run.startswith("kaggle-")
+            "trained_on": "untuned base (no adapter)" if run in BASES
+            else "bitsandbytes NF4 4-bit (Kaggle)" if run.startswith("kaggle-")
             else "MLX affine 4-bit, group 64 (Mac)",
             "scored_on": "MLX affine 4-bit, group 64",
             "heldout_sha256": manifest["outputs"]["heldout.jsonl"], "examples": len(items),
@@ -251,8 +302,9 @@ def main() -> int:
         }  # fmt: skip
         for step in [] if args.choose_only else steps:
             weights = found[step]
-            inputs = common | {"adapter": str(weights.relative_to(REPO)),
-                               "adapter_sha256": sha256(weights)}  # fmt: skip
+            inputs = common | {
+                "adapter": None if weights is None else str(weights.relative_to(REPO)),
+                "adapter_sha256": None if weights is None else sha256(weights)}  # fmt: skip
             if step in iters:
                 inputs["mlx_iterations"] = iters[step]
             record = out / f"step-{step}.json"
@@ -260,19 +312,27 @@ def main() -> int:
                 old = json.loads(record.read_text())["inputs"]
                 if all(old.get(k) == inputs[k] for k in SKIP_KEYS):
                     print(f"{run} step {step}: already scored")
+                    if run in BASES and "lenient" not in json.loads(record.read_text()):
+                        add_lenient(out, step, items, DATA / "dbs")
                     continue
             s = score_checkpoint(run, step, weights, items, {"inputs": inputs}, manifest, out)
+            if run in BASES:
+                add_lenient(out, step, items, DATA / "dbs")
             cats = " ".join(f"{c} {v['correct']}/{v['total']}" for c, v in s["categories"].items())
             print(f"{run} step {step}: {cats}; reads+writes {s['decides']}; "
-                  f"contract {s['outcomes']['contract']}; {s['seconds']} s", flush=True)  # fmt: skip
+                  f"contract {s['outcomes']['contract']}; {s['seconds']} s",
+                  flush=True)  # fmt: skip
         records = {st: json.loads((out / f"step-{st}.json").read_text()) for st in found
                    if (out / f"step-{st}.json").exists()}  # fmt: skip
-        if records and not args.limit:
+        if records and not args.limit and run not in BASES:
             shared = ("base_files", "heldout_sha256", "examples", "prompt_version",
                       "generation", "versions", "code_files")  # fmt: skip
             first = next(iter(records.values()))["inputs"]
-            mixed = [k for k in shared
-                     if any(r["inputs"].get(k) != first.get(k) for r in records.values())]
+            mixed = [
+                k
+                for k in shared
+                if any(r["inputs"].get(k) != first.get(k) for r in records.values())
+            ]
             choice = choose([(st, r) for st, r in records.items()]) | {  # fmt: skip
                 "run": run, "rule": "final checkpoint unless an earlier one has more than "
                 "band more reads+writes correct",

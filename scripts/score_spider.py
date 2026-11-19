@@ -1,0 +1,148 @@
+"""Spider dev execution accuracy for the untuned bases and the chosen fine-tuned checkpoints
+(phase 4, public comparison; see src/nl2sql/train/spider_eval.py for what is measured).
+
+    uv run python scripts/score_spider.py --run base-3b            # one model, all 1,034
+    uv run python scripts/score_spider.py --run mlx-3b --limit 20  # smoke test
+    scripts/score_spider.sh runs/spider-<stamp>.log                # all, memory-guarded
+
+Generation, model loading and adapter conversion are shared with scripts/score_heldout.py, so
+the two scores differ only in the questions. Every query runs through the executor. Records:
+runs/spider_dev/<run>/step-<N>.json (summary + inputs) and .jsonl (every answer).
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import platform
+from importlib.metadata import version
+from typing import Any
+
+from score_heldout import (
+    BASES,
+    CODE,
+    GENERATION,
+    REPO,
+    base_files,
+    base_model,
+    checkpoints,
+    score_checkpoint,
+    sha256,
+)
+
+from nl2sql.evaluation.manifest import git_state
+from nl2sql.train.heldout import HeldoutItem, score_answer
+from nl2sql.train.prompt import PROMPT_VERSION, SYSTEM_PROMPT
+from nl2sql.train.spider_eval import lenient_sql, load_spider_dev, split_runnable
+
+ROOT = REPO / "data"
+SPIDER = "raw/spider/spider_data"
+OUT = REPO / "runs" / "spider_dev"
+TUNED = ("kaggle-7b", "mlx-3b", "mlx-1.5b-lr1e-04", "kaggle-1.5b")  # mlx-1.5b (2e-4) is broken
+SKIP_KEYS = ("base_files", "adapter_sha256", "dev_json_sha256", "spider_db_sha256",
+             "questions", "generation", "code_files", "versions")  # fmt: skip
+
+
+def db_hashes(items: list[HeldoutItem]) -> dict[str, str]:
+    """Every file in each database's folder, so a -wal, -shm or -journal file appearing, or
+    any change to the database, is caught (security review, 19 Nov)."""
+    folders = sorted({(ROOT / i.db_path).parent for i in items})
+    return {str(f.relative_to(ROOT) / x.name): sha256(x)
+            for f in folders for x in sorted(f.iterdir()) if x.is_file()}  # fmt: skip
+
+
+def chosen_step(run: str) -> int:
+    """0 for an untuned base; otherwise the step chosen on the held-out set (slice 4.3)."""
+    if run in BASES:
+        return 0
+    choice = json.loads((REPO / "runs" / "heldout" / run / "choice.json").read_text())
+    return int(choice["chosen_step"])
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--run", choices=[*TUNED, *BASES], required=True)
+    parser.add_argument("--limit", type=int, help="smoke test: first N questions")
+    args = parser.parse_args()
+    run = args.run
+    dev = ROOT / SPIDER / "dev.json"
+    every = load_spider_dev(dev, ROOT, f"{SPIDER}/database")
+    dbs = db_hashes(every)  # before any query runs, the gold ones included
+
+    def verify() -> None:
+        if db_hashes(every) != dbs:
+            raise SystemExit("a Spider dev database changed during scoring")
+
+    items, broken = split_runnable(every, ROOT)
+    verify()
+    if args.limit:
+        items = items[: args.limit]
+    base, revision = base_model(run)
+    found, _ = checkpoints(run)
+    step = chosen_step(run)
+    weights = found[step]
+    commit, dirty = git_state(REPO)
+    code = (*CODE, "src/nl2sql/train/spider_eval.py", "scripts/score_spider.py",
+            "src/nl2sql/train/prompt.py", "src/nl2sql/data/schema_text.py")  # fmt: skip
+    inputs: dict[str, Any] = {
+        "base_model": str(base.relative_to(REPO)), "base_revision": revision,
+        "base_files": base_files(base),
+        "adapter": None if weights is None else str(weights.relative_to(REPO)),
+        "adapter_sha256": None if weights is None else sha256(weights),
+        "step_chosen_on": "held-out set (runs/heldout/<run>/choice.json)",
+        "dev_json_sha256": sha256(dev), "spider_db_sha256": dbs, "questions": len(items),
+        "dev_questions": len(every),
+        "trained_on": "untuned base (no adapter)" if run in BASES
+        else "bitsandbytes NF4 4-bit (Kaggle)" if run.startswith("kaggle-")
+        else "MLX affine 4-bit, group 64 (Mac)",
+        "scored_on": "MLX affine 4-bit, group 64",
+        "gold_not_runnable": broken, "prompt_version": PROMPT_VERSION,
+        "system_prompt_sha256": hashlib.sha256(SYSTEM_PROMPT.encode()).hexdigest(),
+        "generation": GENERATION, "code_commit": commit, "code_dirty": dirty,
+        "code_files": {f: sha256(REPO / f) for f in code},
+        "versions": {p: version(p) for p in ("mlx", "mlx-lm", "transformers")}
+        | {"python": platform.python_version()},
+        "measure": "execution accuracy through this project's executor (not the official "
+        "Spider evaluator)",
+    }  # fmt: skip
+    out = OUT / run if not args.limit else OUT / "smoke" / run
+    record = out / f"step-{step}.json"
+    if record.exists():
+        old = json.loads(record.read_text())
+        if "lenient" in old and all(old["inputs"].get(k) == inputs[k] for k in SKIP_KEYS):
+            print(f"{run}: already scored")
+            return 0
+    s = score_checkpoint(run, step, weights, items, {"inputs": inputs}, {}, out, ROOT, verify)
+    answers = out / f"step-{step}.jsonl"
+    rows = [json.loads(line) for line in answers.read_text().splitlines()]
+    by_id = {i.id: i for i in items}
+    lenient_correct = unrecovered = 0
+    for row in rows:
+        if row["outcome"] == "correct":
+            lenient_correct += 1
+        elif row["outcome"] == "contract" and (fixed := lenient_sql(row["output"])):
+            v = score_answer(by_id[row["id"]], fixed, ROOT)
+            row["lenient_outcome"] = v.outcome
+            lenient_correct += v.correct
+        elif row["outcome"] == "contract":
+            unrecovered += 1
+    verify()
+    answers.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    s["answers_sha256"] = sha256(answers)
+    s["execution_accuracy"] = round(100 * s["correct"] / s["total"], 1)
+    s["of"] = f"{s['correct']} of {s['total']} runnable dev questions ({len(every)} in dev)"
+    s["lenient"] = {"correct": lenient_correct, "total": len(rows),
+                    "execution_accuracy": round(100 * lenient_correct / len(rows), 1),
+                    "contract_answers_not_recovered": unrecovered,
+                    "rule": "answers outside the contract re-read by spider_eval.lenient_sql "
+                    "(bare or fenced SELECT/WITH), still run through the executor"}  # fmt: skip
+    record.write_text(json.dumps(s, indent=2))
+    print(f"{run} step {step}: {s['correct']}/{s['total']} = {s['execution_accuracy']}% "
+          f"(lenient {s['lenient']['execution_accuracy']}%); "
+          f"contract {s['outcomes']['contract']}; {s['seconds']} s", flush=True)  # fmt: skip
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
