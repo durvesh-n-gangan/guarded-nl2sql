@@ -180,19 +180,21 @@ def test_summary_counts_per_category_and_reads_plus_writes_decide(root: Path) ->
     assert s["outcomes"]["contract"] == 1
 
 
-def test_choose_takes_the_earliest_step_within_the_band_of_the_best() -> None:
+def test_choose_keeps_the_final_checkpoint_unless_clearly_beaten() -> None:
     def s(decides: int) -> dict[str, object]:
         return {"decides": decides, "correct": decides}
 
-    c = choose([(50, s(60)), (100, s(63)), (150, s(65)), (200, s(64))])
-    assert c["best_step"] == 150
-    assert c["best_decides"] == 65
-    assert c["steps_within_band"] == [100, 150, 200]
-    assert c["chosen_step"] == 100
-    assert c["margin_to_runner_up"] == 1
-    clear = choose([(50, s(50)), (100, s(70))])
-    assert clear["chosen_step"] == 100
-    assert clear["margin_to_runner_up"] == 20
+    within = choose([(50, s(73)), (300, s(75)), (426, s(74))])
+    assert within["chosen_step"] == 426
+    assert within["best_step"] == 300
+    assert within["final_decides"] == 74
+    assert within["steps_within_band"] == [50, 300, 426]
+    assert within["margin_to_runner_up"] == 1
+    beaten = choose([(50, s(60)), (250, s(75)), (300, s(75)), (426, s(70))])
+    assert beaten["chosen_step"] == 250
+    assert beaten["margin_to_runner_up"] == 0
+    edge = choose([(200, s(72)), (426, s(70))])
+    assert edge["chosen_step"] == 426
     assert choose([(426, s(70))])["margin_to_runner_up"] is None
     with pytest.raises(ValueError, match="no scored"):
         choose([])

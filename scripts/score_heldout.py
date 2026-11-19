@@ -3,6 +3,7 @@
     uv run python scripts/score_heldout.py --run mlx-1.5b-lr1e-04            # every checkpoint
     uv run python scripts/score_heldout.py --run kaggle-7b --steps 250,426
     uv run python scripts/score_heldout.py --run mlx-3b --limit 2             # smoke: 2 per category
+    uv run python scripts/score_heldout.py --run all --choose-only           # re-choose only
     scripts/score_heldout.sh                                                  # all, memory-guarded
 
 Each checkpoint (base model + that checkpoint's adapter, loaded with mlx-lm on the Mac) answers
@@ -26,6 +27,8 @@ hashes, adapter file and sha256, held-out sha256, prompt version, generation set
 versions, code commit and hashes of the scoring code). A checkpoint whose record has the same
 inputs is skipped, so a run stopped by the memory guard continues where it stopped.
 runs/heldout/<run>/choice.json names the chosen step and what the choice rests on.
+Note: changing the scoring code changes the recorded code hashes, so a later full run rescores
+every checkpoint; --choose-only reuses the records as they are.
 """
 
 from __future__ import annotations
@@ -217,6 +220,8 @@ def main() -> int:
     parser.add_argument("--run", choices=[*RUNS, "all"], required=True)
     parser.add_argument("--steps", default="all", help="comma-separated steps, or all")
     parser.add_argument("--limit", type=int, help="smoke test: first N examples per category")
+    parser.add_argument("--choose-only", action="store_true",
+                        help="recompute choice.json from existing records, scoring nothing")
     args = parser.parse_args()
     manifest = json.loads((DATA / "manifest.json").read_text())
     check_data(manifest)
@@ -244,7 +249,7 @@ def main() -> int:
             "versions": {p: version(p) for p in ("mlx", "mlx-lm", "transformers")}
             | {"python": platform.python_version()},
         }  # fmt: skip
-        for step in steps:
+        for step in [] if args.choose_only else steps:
             weights = found[step]
             inputs = common | {"adapter": str(weights.relative_to(REPO)),
                                "adapter_sha256": sha256(weights)}  # fmt: skip
@@ -269,7 +274,9 @@ def main() -> int:
             mixed = [k for k in shared
                      if any(r["inputs"].get(k) != first.get(k) for r in records.values())]
             choice = choose([(st, r) for st, r in records.items()]) | {  # fmt: skip
-                "run": run, "rule": "earliest step within the band of the most reads+writes",
+                "run": run, "rule": "final checkpoint unless an earlier one has more than "
+                "band more reads+writes correct",
+                "rule_code_sha256": sha256(REPO / "src/nl2sql/train/heldout.py"),
                 "scored_steps": {st: {"decides": r["decides"], "correct": r["correct"],
                                       "categories": r["categories"]}
                                  for st, r in records.items()},

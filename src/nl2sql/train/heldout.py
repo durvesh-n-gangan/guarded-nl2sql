@@ -17,9 +17,12 @@ wrong SQL (PLAN.md §7). A target that does not run is a test-set error and stop
 
 The checkpoint is chosen by reads plus writes correct (80 of the 100 examples; the 10 refuse
 and 10 clarify examples are too few to rank on). One example is 1.25 points and the standard
-error near 80% is about 4.5 points, so neighbouring checkpoints are rarely distinguishable:
-the earliest step within ``BAND`` examples of the best is chosen, and the margin and the
-steps inside the band are reported with it (mle-reviewer, 4.3). Because the choice is made
+error near 80% is about 4.5 points, so neighbouring checkpoints are rarely distinguishable.
+The final checkpoint is kept unless an earlier one has more than ``BAND`` more correct; then
+the best is chosen (the earlier step on a tie). The margin and the steps within the band of
+the best are reported with it. (19 Nov: the first rule, "earliest step within the band",
+picked the 7B's step 50, trained on 12% of the data, because all nine 7B checkpoints were
+within the band; the user left the choice of rule to the session.) Because the choice is made
 on these examples, their score flatters the chosen checkpoint: reported numbers come from
 the own test set, never from here.
 
@@ -46,7 +49,7 @@ from nl2sql.executor.sqlite_read import ReadRefused, run_read
 CATEGORIES = ("read", "write", "refuse", "clarify")
 ACTIONS = {"read": "sql", "write": "sql", "refuse": "refuse", "clarify": "clarify"}
 OUTCOMES = ("correct", "wrong", "does_not_run", "wrong_action", "contract")
-BAND = 2  # examples: a smaller gain than this is not a reason to prefer a later checkpoint
+BAND = 2  # examples: a smaller gain than this is not a reason to leave the final checkpoint
 
 
 class GoldError(RuntimeError):
@@ -154,13 +157,17 @@ def summarise(verdicts: Sequence[Verdict]) -> dict[str, Any]:
 
 
 def choose(scored: Sequence[tuple[int, dict[str, Any]]]) -> dict[str, Any]:
-    """The earliest step within ``BAND`` reads-plus-writes of the best checkpoint, with what
-    the choice rests on: the best count, the runner-up's margin and the steps in the band."""
+    """The final checkpoint unless an earlier one beats it by more than ``BAND`` reads plus
+    writes, with what the choice rests on: the best count, the runner-up's margin, the final
+    checkpoint's count and the steps within the band of the best."""
     if not scored:
         raise ValueError("no scored checkpoints")
     ranked = sorted(scored, key=lambda s: (-s[1]["decides"], s[0]))
-    best = ranked[0][1]["decides"]
+    best_step, best = ranked[0][0], ranked[0][1]["decides"]
+    final_step, final = max(scored, key=lambda s: s[0])
+    chosen = final_step if best - final["decides"] <= BAND else best_step
     band = sorted(step for step, s in scored if best - s["decides"] <= BAND)
     margin = best - ranked[1][1]["decides"] if len(ranked) > 1 else None
-    return {"chosen_step": band[0], "best_step": ranked[0][0], "best_decides": best,
+    return {"chosen_step": chosen, "final_step": final_step,
+            "final_decides": final["decides"], "best_step": best_step, "best_decides": best,
             "margin_to_runner_up": margin, "band": BAND, "steps_within_band": band}  # fmt: skip
