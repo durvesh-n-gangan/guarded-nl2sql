@@ -1,6 +1,7 @@
 """Train the 3B or 1.5B on the Mac with mlx-lm (PLAN.md §6; phase 4 slice 4.4).
 
     uv run python scripts/train_mlx.py --size 1.5b      # fresh, or continues an earlier run
+    uv run python scripts/train_mlx.py --size 1.5b --learning-rate 1e-4   # own folder
     scripts/train_mlx.sh                                  # 1.5B then 3B under the memory guard
 
 Steps: pin the official Qwen revision; download it into models/hf (gitignored); convert to a
@@ -22,6 +23,7 @@ import shutil
 import subprocess
 import sys
 import time
+from dataclasses import replace
 from datetime import UTC, datetime
 from importlib.metadata import version
 from pathlib import Path
@@ -92,9 +94,16 @@ def newest_adapter(out: Path, sessions: list[dict[str, Any]]) -> tuple[str, int]
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--size", choices=["1.5b", "3b"], required=True)
+    parser.add_argument("--learning-rate", type=float, default=None,
+                        help="override the shared learning rate; the run gets its own folder, "
+                        "mlx-<size>-lr<rate> (user's request, 19 Nov: the 1.5B spiked at 2e-4)")
     args = parser.parse_args()
     cfg = TrainConfig(size=args.size)
-    out = MODELS / "adapters" / f"mlx-{args.size}"
+    name = f"mlx-{args.size}"
+    if args.learning_rate is not None and args.learning_rate != cfg.learning_rate:
+        cfg = replace(cfg, learning_rate=args.learning_rate)
+        name += f"-lr{args.learning_rate:.0e}"
+    out = MODELS / "adapters" / name
     out.mkdir(parents=True, exist_ok=True)
     record_path = out / "run_record.json"
     previous = json.loads(record_path.read_text()) if record_path.exists() else None

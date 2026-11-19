@@ -3,6 +3,7 @@
 # (user's rule: check every 15 s, stop at 23 GB, resume below 20 GB). A session stopped by the
 # guard is continued from its newest adapter by scripts/train_mlx.py.
 # Usage: nohup caffeinate -i -s scripts/train_mlx.sh runs/mlx-<stamp>.log &
+# Options by environment: SIZES="1.5b" (default "1.5b 3b"); TRAIN_ARGS="--learning-rate 1e-4".
 set -u
 cd "$(dirname "$0")/.." || exit 1
 LOG="${1:-runs/mlx-train.log}"
@@ -20,7 +21,7 @@ for size in ${SIZES:-1.5b 3b}; do
         while [ -e "$PAUSE" ]; do sleep 15; done
         rm -f "$STOPPED"
         say "$size: start (attempt $attempt)"
-        if uv run python scripts/train_mlx.py --size "$size" >> "$LOG" 2>&1; then
+        if uv run python scripts/train_mlx.py --size "$size" ${TRAIN_ARGS:-} >> "$LOG" 2>&1; then
             say "$size: finished"
             break
         fi
@@ -28,7 +29,7 @@ for size in ${SIZES:-1.5b 3b}; do
             say "$size: stopped by the memory guard; will continue"
             continue
         fi
-        say "$size: FAILED (see above and models/adapters/mlx-$size/session-*/train.log)"
+        say "$size: FAILED (see above and models/adapters/mlx-$size*/session-*/train.log)"
         exit 1
     done
 done
