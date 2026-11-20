@@ -5,6 +5,7 @@ executor's scratch-copy path; the resulting states are compared.
 """
 
 import sqlite3
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -12,6 +13,7 @@ import pytest
 from nl2sql import sample_dbs
 from nl2sql.evaluation.items import TestItem
 from nl2sql.evaluation.state import WriteVerdict, compare_states, score_write, snapshot
+from nl2sql.executor.db_state import DbState
 from nl2sql.executor.sqlite_scratch import ScratchRefused, run_on_scratch_copy
 
 
@@ -254,3 +256,121 @@ def test_a_failed_prediction_records_why(shop: Path) -> None:
 def test_volatile_columns_are_keyed_by_database() -> None:
     assert sample_dbs.volatile_columns("shop") == {("audit_log", "logged_at")}
     assert sample_dbs.volatile_columns("clinic") == frozenset()
+
+
+# --- equivalences found in the test-item reviews (20 Nov) -----------------------------------
+
+
+@pytest.mark.parametrize(
+    ("gold", "same", "different"),
+    [
+        ("alter table products add column origin text",
+         "alter table products add column origin varchar(50)",
+         "alter table products add column origin integer"),
+        ("create table rooms (id integer primary key, name text not null)",
+         "create table rooms (id int primary key, name varchar(40) not null)",
+         "create table rooms (id integer primary key, name text)"),
+        ("alter table products add column weight real",
+         "alter table products add column weight double",
+         "alter table products add column weight text"),
+        ("alter table products add column cost numeric",
+         "alter table products add column cost decimal(10,2)",
+         "alter table products add column cost real"),
+        ("alter table products add column photo blob",
+         "alter table products add column photo",
+         "alter table products add column photo text"),
+        ("alter table products add column launched datetime",
+         "alter table products add column launched timestamp",
+         "alter table products add column launched date"),
+        ("alter table products add column opens time",
+         "alter table products add column opens TIME",
+         "alter table products add column opens date"),
+        ("create table rooms (id integer primary key, name text)",
+         "CREATE TABLE rooms (id INTEGER PRIMARY KEY, name TEXT)",
+         "create table rooms (id integer, name text, primary key (id)) without rowid"),
+        ("create table rooms (id integer primary key, name text)",
+         "create table rooms (id int primary key, name text)",
+         "create table rooms (id integer primary key, name text unique)"),
+    ],
+)  # fmt: skip
+def test_column_types_compare_by_kind(shop: Path, gold: str, same: str, different: str) -> None:
+    """MySQL has no TEXT key columns and writes VARCHAR(n); INT and INTEGER are one kind.
+    Not-null, keys and the kind itself still count."""
+    a = run_on_scratch_copy(shop, gold)
+    assert compare_states(a, run_on_scratch_copy(shop, same), "shop") == ()
+    assert compare_states(a, run_on_scratch_copy(shop, different), "shop") == ("schema",)
+
+
+def test_a_null_default_is_the_same_as_no_default(shop: Path) -> None:
+    a = run_on_scratch_copy(shop, "alter table products add column origin text")
+    b = run_on_scratch_copy(shop, "alter table products add column origin text default null")
+    paren = run_on_scratch_copy(shop, "alter table products add column origin text default (null)")
+    assert compare_states(a, paren, "shop") == ()
+    c = run_on_scratch_copy(shop, "alter table products add column origin text default 'UK'")
+    assert compare_states(a, b, "shop") == ()
+    assert compare_states(a, c, "shop") == ("schema", "products")
+
+
+@pytest.mark.parametrize(
+    ("value", "equal"),
+    [("2025-04-02 09:30", True), ("2025-04-02T09:30:00", True), ("2025-04-02t09:30", True),
+     ("2025-04-02 09:30:00", True), ("2025-04-02 09:31:00", False),
+     ("2025-04-02", False)],
+)  # fmt: skip
+def test_datetime_values_without_seconds_match(clinic: Path, value: str, equal: bool) -> None:
+    gold = run_on_scratch_copy(
+        clinic, "insert into appointments (patient_id, doctor_id, starts_at, status) "
+        "values (3, 4, '2025-04-02 09:30:00', 'booked')",
+    )  # fmt: skip
+    predicted = run_on_scratch_copy(
+        clinic, "insert into appointments (patient_id, doctor_id, starts_at, status) "
+        f"values (3, 4, '{value}', 'booked')",
+    )  # fmt: skip
+    assert compare_states(gold, predicted, "clinic") == (() if equal else ("appointments",))
+
+
+def test_only_datetime_columns_are_normalised(shop: Path) -> None:
+    """A text column holding a date-like value is compared as written."""
+    a = run_on_scratch_copy(shop, "update audit_log set message = '2025-04-02 09:30:00'")
+    b = run_on_scratch_copy(shop, "update audit_log set message = '2025-04-02 09:30'")
+    assert compare_states(a, b, "shop") == ("audit_log",)
+
+
+def test_datetime_values_are_normalised_in_updates_too(clinic: Path) -> None:
+    gold = run_on_scratch_copy(
+        clinic, "update appointments set starts_at = '2025-03-02 08:15:00' where id = 7"
+    )
+    short = run_on_scratch_copy(
+        clinic, "update appointments set starts_at = '2025-03-02 08:15' where id = 7"
+    )
+    assert compare_states(gold, short, "clinic") == ()
+
+
+def test_a_datetime_column_the_statement_creates_is_normalised() -> None:
+    """Columns declared DATETIME or TIMESTAMP by the statement itself, not only the spec's."""
+
+    def state(value: str, declared: str = "DATETIME") -> DbState:
+        cols = (("id", "INTEGER", 0, None, 1, 0), ("at", declared, 0, None, 0, 0))
+        return DbState(schema=(("table", "visits", cols, ()),), columns={"visits": ("id", "at")},
+                       tables={"visits": Counter({(1, value): 1})})  # fmt: skip
+
+    assert compare_states(state("2025-05-01 10:00:00"), state("2025-05-01 10:00"), "shop") == ()
+    stamp = state("2025-05-01 10:00", "TIMESTAMP")
+    assert compare_states(state("2025-05-01 10:00:00", "TIMESTAMP"), stamp, "shop") == ()
+    text = ("2025-05-01 10:00:00", "2025-05-01 10:00")
+    assert compare_states(state(text[0], "TEXT"), state(text[1], "TEXT"), "shop") == ("visits",)
+
+
+@pytest.mark.parametrize(
+    "other",
+    ["create table rooms (id integer, name text, primary key (id desc)) without rowid",
+     "create table rooms (id text primary key collate nocase, name text)",
+     "create table rooms (id integer, name text, primary key (name, id))"],
+)  # fmt: skip
+def test_primary_key_order_collation_and_columns_still_count(shop: Path, other: str) -> None:
+    plain = run_on_scratch_copy(shop, "create table rooms (id text primary key, name text)")
+    a = run_on_scratch_copy(
+        shop, "create table rooms (id integer, name text, primary key (id, name))"
+    )
+    assert compare_states(plain, run_on_scratch_copy(shop, other), "shop") == ("schema",)
+    assert compare_states(a, run_on_scratch_copy(shop, other), "shop") == ("schema",)

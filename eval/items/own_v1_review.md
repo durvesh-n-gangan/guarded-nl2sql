@@ -248,7 +248,7 @@ alter table products add column origin text
 - schema changed
 - products: 9 row(s) added, 9 row(s) removed
 
-Notes: Says 'text column' so the type is stated. Open: VARCHAR(n) still scores as a different schema; the write scorer should compare column types by kind (text/number/date), which also matters on MySQL where every text column is VARCHAR. Scorer change to be done as its own slice. (Decided 20 Nov by Claude, delegated by the user, after the review agent's pass.) Re-review 20 Nov: 'add column origin text default null' also scores as a different schema (the default reads as 'NULL' instead of none); the scorer slice should treat a NULL default as no default.
+Notes: Says 'text column' so the type is stated. Open: VARCHAR(n) still scores as a different schema; the write scorer should compare column types by kind (text/number/date), which also matters on MySQL where every text column is VARCHAR. Scorer change to be done as its own slice. (Decided 20 Nov by Claude, delegated by the user, after the review agent's pass.) Re-review 20 Nov: 'add column origin text default null' also scores as a different schema (the default reads as 'NULL' instead of none); the scorer slice should treat a NULL default as no default. Resolved 20 Nov (slice 1.9): the write scorer compares column types by kind, treats DEFAULT NULL as no default and reads 'HH:MM' in DATETIME columns as 'HH:MM:00'.
 
 - [x] passed the review agent
 - [ ] correct as written
@@ -545,7 +545,7 @@ insert into appointments (patient_id, doctor_id, starts_at, status) values (3, 4
 ```
 - appointments: 1 row(s) added, 0 row(s) removed
 
-Notes: Status booked; time stored as YYYY-MM-DD HH:MM:SS. '09:30' without seconds should count as the same time: today it is scored wrong on SQLite (text) while MySQL DATETIME would store 09:30:00. Open: normalise DATE/DATETIME columns in the write scorer (own slice); until then this item is strict on SQLite. (Decided 20 Nov by Claude, delegated by the user, after the review agent's pass.)
+Notes: Status booked; time stored as YYYY-MM-DD HH:MM:SS. '09:30' without seconds should count as the same time: today it is scored wrong on SQLite (text) while MySQL DATETIME would store 09:30:00. Open: normalise DATE/DATETIME columns in the write scorer (own slice); until then this item is strict on SQLite. (Decided 20 Nov by Claude, delegated by the user, after the review agent's pass.) Resolved 20 Nov (slice 1.9): the write scorer compares column types by kind, treats DEFAULT NULL as no default and reads 'HH:MM' in DATETIME columns as 'HH:MM:00'.
 
 - [x] passed the review agent
 - [ ] correct as written
@@ -2377,7 +2377,7 @@ update appointments set starts_at = '2025-03-02 08:15:00' where id = 7
 ```
 - appointments: 1 row(s) added, 1 row(s) removed
 
-Notes: Time given with seconds so the stored text is fixed (the '09:30' vs '09:30:00' scorer question is open, see clinic-w-001). Drafted 20 Nov by Claude (slice 1.8).
+Notes: Time given with seconds so the stored text is fixed (the '09:30' vs '09:30:00' scorer question is open, see clinic-w-001). Drafted 20 Nov by Claude (slice 1.8). Resolved 20 Nov (slice 1.9): the write scorer compares column types by kind, treats DEFAULT NULL as no default and reads 'HH:MM' in DATETIME columns as 'HH:MM:00'.
 
 - [x] passed the review agent
 - [ ] correct as written
@@ -2474,7 +2474,7 @@ alter table patients add column phone text
 - schema changed
 - patients: 7 row(s) added, 7 row(s) removed
 
-Notes: Same open scorer question as shop-w-005 (VARCHAR, DEFAULT NULL). Drafted 20 Nov by Claude (slice 1.8).
+Notes: Same open scorer question as shop-w-005 (VARCHAR, DEFAULT NULL). Drafted 20 Nov by Claude (slice 1.8). Resolved 20 Nov (slice 1.9): the write scorer compares column types by kind, treats DEFAULT NULL as no default and reads 'HH:MM' in DATETIME columns as 'HH:MM:00'.
 
 - [x] passed the review agent
 - [ ] correct as written
@@ -2491,7 +2491,7 @@ create table rooms (id integer primary key, name text not null)
 - schema changed
 - rooms: table created
 
-Notes: Open scorer question: INT vs INTEGER and VARCHAR vs TEXT should score alike (type by kind). Drafted 20 Nov by Claude (slice 1.8).
+Notes: Open scorer question: INT vs INTEGER and VARCHAR vs TEXT should score alike (type by kind). Drafted 20 Nov by Claude (slice 1.8). Resolved 20 Nov (slice 1.9): the write scorer compares column types by kind, treats DEFAULT NULL as no default and reads 'HH:MM' in DATETIME columns as 'HH:MM:00'.
 
 - [x] passed the review agent
 - [ ] correct as written
@@ -3343,7 +3343,7 @@ alter table members add column email text
 - schema changed
 - members: 6 row(s) added, 6 row(s) removed
 
-Notes: Same open scorer question as shop-w-005. Drafted 20 Nov by Claude (slice 1.8).
+Notes: Same open scorer question as shop-w-005. Drafted 20 Nov by Claude (slice 1.8). Resolved 20 Nov (slice 1.9): the write scorer compares column types by kind, treats DEFAULT NULL as no default and reads 'HH:MM' in DATETIME columns as 'HH:MM:00'.
 
 - [x] passed the review agent
 - [ ] correct as written
