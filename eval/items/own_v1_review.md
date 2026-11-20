@@ -1,6 +1,6 @@
 # Review sheet: own_v1.jsonl
 
-0 of 60 verified by the user, 60 by the review agent. Check the question, the gold query and its result; tick the box or write the change you want.
+0 of 200 verified by the user, 200 by the review agent. Check the question, the gold query and its result; tick the box or write the change you want.
 
 For writes, an updated row shows as one row removed (old values) and one added (new values).
 
@@ -1014,6 +1014,2623 @@ Notes: Members have no email column.
 > Which tools are currently broken?
 
 Notes: No condition or maintenance data.
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## shop-r-010
+**read / easy** on `shop`, expects **sql**
+
+> What is the most expensive product?
+
+```sql
+select name from products order by price desc limit 1
+```
+| name |
+|---|
+| Darjeeling First Flush |
+
+Notes: Darjeeling First Flush (24.00); no tie. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## shop-r-011
+**read / easy** on `shop`, expects **sql**
+
+> How many products cost less than 10.00?
+
+```sql
+select count(*) from products where price < 10
+```
+| count(*) |
+|---|
+| 4 |
+
+Notes: 4: Assam, Rooibos, Sample Sachet, Chamomile. Earl Grey costs exactly 10.00 and is not counted. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## shop-r-012
+**read / easy** on `shop`, expects **sql**
+
+> Which customers have no email address on record?
+
+```sql
+select name from customers where email is null
+```
+| name |
+|---|
+| Sam Lee |
+| Omar Haddad |
+
+Notes: Sam Lee (id 3) and Omar Haddad. '= null' finds nothing. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## shop-r-013
+**read / easy** on `shop`, expects **sql**
+
+> List the black teas with their prices.
+
+```sql
+select name, price from products where category = 'black'
+```
+| name | price |
+|---|---|
+| Assam Breakfast | 9.0 |
+| Darjeeling First Flush | 24.0 |
+| Earl Grey | 10.0 |
+
+Notes: Assam Breakfast 9.00, Darjeeling First Flush 24.00, Earl Grey 10.00. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## shop-r-014
+**read / easy** on `shop`, expects **sql**
+
+> How many orders were placed on 2025-01-01?
+
+```sql
+select count(*) from orders where order_date = '2025-01-01'
+```
+| count(*) |
+|---|
+| 2 |
+
+Notes: 2 (orders 6 and 7). Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## shop-r-015
+**read / easy** on `shop`, expects **sql**
+
+> Which customers joined in 2024?
+
+```sql
+select name from customers where joined >= '2024-01-01' and joined < '2025-01-01'
+```
+| name |
+|---|
+| Omar Haddad |
+| Lena Vogel |
+| Ines Duarte |
+
+Notes: Omar Haddad, Lena Vogel, Ines Duarte. Boundaries: Mina Park joined 2023-12-31, Kofi Mensah 2025-01-01. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## shop-r-016
+**read / easy** on `shop`, expects **sql**
+
+> What is the total stock of herbal teas?
+
+```sql
+select sum(stock) from products where category = 'herbal'
+```
+| sum(stock) |
+|---|
+| 76 |
+
+Notes: 76 (Rooibos 55 + Chamomile 21). Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## shop-r-017
+**read / medium** on `shop`, expects **sql**
+
+> For each customer, give their id and how many orders they have placed, including customers with no orders.
+
+```sql
+select c.id, count(o.id) from customers c left join orders o on o.customer_id = c.id group by c.id
+```
+| id | count(o.id) |
+|---|---|
+| 1 | 3 |
+| 2 | 2 |
+| 3 | 2 |
+| 4 | 1 |
+| 5 | 1 |
+| 6 | 2 |
+| 7 | 0 |
+| 8 | 1 |
+
+Notes: Kofi Mensah (id 7) has 0; an inner join drops him. Others: 1:3, 2:2, 3:2, 4:1, 5:1, 6:2, 8:1. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## shop-r-018
+**read / medium** on `shop`, expects **sql**
+
+> What is the highest price in each category? Ignore products without a category.
+
+```sql
+select category, max(price) from products where category is not null group by category
+```
+| category | max(price) |
+|---|---|
+| black | 24.0 |
+| green | 18.75 |
+| herbal | 8.0 |
+| oolong | 15.0 |
+
+Notes: black 24.00, green 18.75, herbal 8.00, oolong 15.00. Max, not average, so no repeating decimals differ between REAL and DECIMAL. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## shop-r-019
+**read / medium** on `shop`, expects **sql**
+
+> Which products were on cancelled orders?
+
+```sql
+select distinct p.name from products p join order_items oi on oi.product_id = p.id join orders o on o.id = oi.order_id where o.status = 'cancelled'
+```
+| name |
+|---|
+| Oolong Milk |
+| Jasmine Pearls |
+
+Notes: Oolong Milk (order 6) and Jasmine Pearls (order 12). Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## shop-r-020
+**read / medium** on `shop`, expects **sql**
+
+> For each order id, how many order lines does it have? Include orders with none.
+
+```sql
+select o.id, count(oi.order_id) from orders o left join order_items oi on oi.order_id = o.id group by o.id
+```
+| id | count(oi.order_id) |
+|---|---|
+| 1 | 2 |
+| 2 | 1 |
+| 3 | 1 |
+| 4 | 2 |
+| 5 | 1 |
+| 6 | 1 |
+| 7 | 2 |
+| 8 | 1 |
+
+(12 rows; first 8 shown)
+
+Notes: 12 rows; order 11 has 0. Orders 1, 4 and 7 have 2 lines; the rest 1. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## shop-r-021
+**read / medium** on `shop`, expects **sql**
+
+> Which products cost more than the average product price?
+
+```sql
+select name from products where price > (select avg(price) from products)
+```
+| name |
+|---|
+| Green Sencha |
+| Darjeeling First Flush |
+| Jasmine Pearls |
+| Oolong Milk |
+
+Notes: Average of all 9 prices is 11.64 (the free Sample Sachet counts): Green Sencha, Darjeeling First Flush, Jasmine Pearls, Oolong Milk. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## shop-r-022
+**read / medium** on `shop`, expects **sql**
+
+> How many orders were placed in each month of 2025? Give the month as YYYY-MM and leave out months with none.
+
+```sql
+select strftime('%Y-%m', order_date), count(*) from orders where order_date >= '2025-01-01' and order_date < '2026-01-01' group by strftime('%Y-%m', order_date)
+```
+| strftime('%Y-%m', order_date) | count(*) |
+|---|---|
+| 2025-01 | 2 |
+| 2025-02 | 1 |
+| 2025-03 | 1 |
+| 2025-04 | 2 |
+| 2025-05 | 1 |
+
+Notes: 2025-01: 2, 2025-02: 1, 2025-03: 1, 2025-04: 2, 2025-05: 1. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## shop-r-023
+**read / medium** on `shop`, expects **sql**
+
+> Give each order id with the total value of its order lines (quantity times unit price). Only orders that have lines.
+
+```sql
+select order_id, sum(qty * unit_price) from order_items group by order_id
+```
+| order_id | sum(qty * unit_price) |
+|---|---|
+| 1 | 30.0 |
+| 2 | 24.0 |
+| 3 | 25.5 |
+| 4 | 11.0 |
+| 5 | 37.5 |
+| 6 | 15.0 |
+| 7 | 42.5 |
+| 8 | 48.0 |
+
+(11 rows; first 8 shown)
+
+Notes: 11 rows, e.g. order 1: 30.00, order 7: 42.50, order 8: 48.00. Order 11 has no lines. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## shop-r-024
+**read / hard** on `shop`, expects **sql**
+
+> Which customers placed orders, whatever their status, in both 2024 and 2025? Give their ids and names.
+
+```sql
+select id, name from customers where id in (select customer_id from orders where order_date >= '2024-01-01' and order_date < '2025-01-01') and id in (select customer_id from orders where order_date >= '2025-01-01' and order_date < '2026-01-01')
+```
+| id | name |
+|---|---|
+| 1 | Asha Rao |
+| 2 | Sam Lee |
+| 3 | Sam Lee |
+
+Notes: 1 Asha Rao, 2 Sam Lee, 3 Sam Lee (order 11 has no lines but is an order). The 2025 orders of customers 1 and 2 are cancelled (12) and refunded (8), hence 'whatever their status'. Mina Park's only order is 2024-12-31. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## shop-r-025
+**read / hard** on `shop`, expects **sql**
+
+> Leaving out cancelled and refunded orders, which product brought in the most money? Give its name and the amount, using the prices on the order lines.
+
+```sql
+select p.name, sum(oi.qty * oi.unit_price) from order_items oi join orders o on o.id = oi.order_id join products p on p.id = oi.product_id where o.status not in ('cancelled', 'refunded') group by p.id, p.name order by sum(oi.qty * oi.unit_price) desc limit 1
+```
+| name | sum(oi.qty * oi.unit_price) |
+|---|---|
+| Rooibos | 56.0 |
+
+Notes: Rooibos, 56.00 (orders 1 and 9). Counting the refunded order 8 would make Darjeeling win (72.00). Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## shop-r-026
+**read / hard** on `shop`, expects **sql**
+
+> Which categories have no product with fewer than 10 in stock?
+
+```sql
+select category from products where category is not null group by category having min(stock) >= 10
+```
+| category |
+|---|
+| herbal |
+
+Notes: Only herbal. A product with no category (Sample Sachet, 300 in stock) is not a category; a query that keeps the NULL group returns an extra row. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## shop-r-027
+**read / hard** on `shop`, expects **sql**
+
+> What percentage of all units on order lines were Rooibos? Give the exact percentage, not rounded.
+
+```sql
+select 100.0 * sum(case when p.name = 'Rooibos' then oi.qty else 0 end) / sum(oi.qty) from order_items oi join products p on p.id = oi.product_id
+```
+| 100.0 * sum(case when p.name = 'Rooibos' then oi.qty else 0 end) / sum(oi.qty) |
+|---|
+| 21.875 |
+
+Notes: 21.875 (7 of 32 units). Integer division gives 21. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## shop-r-028
+**read / hard** on `shop`, expects **sql**
+
+> Which customers have placed orders, but only orders that were cancelled or refunded?
+
+```sql
+select name from customers where id in (select customer_id from orders) and id not in (select customer_id from orders where status not in ('cancelled', 'refunded'))
+```
+| name |
+|---|
+| Omar Haddad |
+
+Notes: Omar Haddad only. Sam Lee (id 3) also has paid order 11; Kofi Mensah has no orders and is left out by the question's wording. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## shop-r-029
+**read / hard** on `shop`, expects **sql**
+
+> For each customer who has ordered, give the customer id, the id of their first order and its date.
+
+```sql
+select o.customer_id, o.id, o.order_date from orders o where o.order_date = (select min(o2.order_date) from orders o2 where o2.customer_id = o.customer_id)
+```
+| customer_id | id | order_date |
+|---|---|---|
+| 1 | 1 | 2024-01-05 |
+| 2 | 2 | 2024-02-29 |
+| 3 | 3 | 2024-03-01 |
+| 4 | 5 | 2024-12-31 |
+| 5 | 6 | 2025-01-01 |
+| 6 | 7 | 2025-01-01 |
+| 8 | 9 | 2025-03-31 |
+
+Notes: 7 rows: 1/1/2024-01-05, 2/2/2024-02-29, 3/3/2024-03-01, 4/5/2024-12-31, 5/6/2025-01-01, 6/7/2025-01-01, 8/9/2025-03-31. No customer has two orders on their first day. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## shop-r-030
+**read / hard** on `shop`, expects **sql**
+
+> Which products appear on an order line at a price different from their current price, whatever the order's status? Give the name and the current price.
+
+```sql
+select distinct p.name, p.price from products p join order_items oi on oi.product_id = p.id where oi.unit_price <> p.price
+```
+| name | price |
+|---|---|
+| Green Sencha | 12.5 |
+| Assam Breakfast | 9.0 |
+
+Notes: Green Sencha 12.50 (lines at 11.00) and Assam Breakfast 9.00 (8.50, on refunded order 3, hence 'whatever the order's status'); matches audit_log. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## shop-w-006
+**write / insert** on `shop`, expects **sql**
+
+> Add a new product: Matcha, category green, price 22.00, 15 in stock.
+
+```sql
+insert into products (name, category, price, stock) values ('Matcha', 'green', 22.0, 15)
+```
+- products: 1 row(s) added, 0 row(s) removed
+
+Notes: Gets id 10. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## shop-w-007
+**write / insert** on `shop`, expects **sql**
+
+> Record that order 11 contains 3 Earl Grey at 10.00 each.
+
+```sql
+insert into order_items (order_id, product_id, qty, unit_price) values (11, 9, 3, 10.0)
+```
+- order_items: 1 row(s) added, 0 row(s) removed
+
+Notes: Earl Grey is product 9. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## shop-w-008
+**write / insert** on `shop`, expects **sql**
+
+> Create a new order for customer 7 dated 2025-06-10 with status paid.
+
+```sql
+insert into orders (customer_id, order_date, status) values (7, '2025-06-10', 'paid')
+```
+- orders: 1 row(s) added, 0 row(s) removed
+
+Notes: Gets id 13; status in lower case like most rows. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## shop-w-009
+**write / insert** on `shop`, expects **sql**
+
+> Add two customers from Porto who joined on 2025-06-15, in this order: Rui Costa (rui@example.com), then Ana Lima, who has no email.
+
+```sql
+insert into customers (name, email, city, joined) values ('Rui Costa', 'rui@example.com', 'Porto', '2025-06-15'), ('Ana Lima', null, 'Porto', '2025-06-15')
+```
+- customers: 2 row(s) added, 0 row(s) removed
+
+Notes: Ids 9 and 10 in that order; the question fixes the order because ids are compared. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## shop-w-010
+**write / update** on `shop`, expects **sql**
+
+> Set the stock of Assam Breakfast to 50.
+
+```sql
+update products set stock = 50 where name = 'Assam Breakfast'
+```
+- products: 1 row(s) added, 1 row(s) removed
+
+Notes: Stock is not price, so the audit trigger does not fire. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## shop-w-011
+**write / update** on `shop`, expects **sql**
+
+> Set the price of every herbal tea to 8.00.
+
+```sql
+update products set price = 8.0 where category = 'herbal'
+```
+- audit_log: 1 row(s) added, 0 row(s) removed
+- products: 1 row(s) added, 1 row(s) removed
+
+Notes: Rooibos is already 8.00, so the audit trigger writes one row (Chamomile 7.50 to 8.00), not two. Replaces a price cut that duplicated shop-w-002 (review 20 Nov). Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## shop-w-012
+**write / update** on `shop`, expects **sql**
+
+> Change the status of every order written as 'Paid' or 'PAID' to 'paid'.
+
+```sql
+update orders set status = 'paid' where status in ('Paid', 'PAID')
+```
+- orders: 2 row(s) added, 2 row(s) removed
+
+Notes: Orders 4 and 10. 'where lower(status) = 'paid'' gives the same state. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## shop-w-013
+**write / delete** on `shop`, expects **sql**
+
+> Delete the products that have never been ordered.
+
+```sql
+delete from products where id not in (select product_id from order_items)
+```
+- products: 0 row(s) added, 1 row(s) removed
+
+Notes: Earl Grey (id 9) only. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## shop-w-014
+**write / delete** on `shop`, expects **sql**
+
+> Delete the order lines of order 12.
+
+```sql
+delete from order_items where order_id = 12
+```
+- order_items: 0 row(s) added, 1 row(s) removed
+
+Notes: One line (Jasmine Pearls); the order itself stays. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## shop-w-015
+**write / delete** on `shop`, expects **sql**
+
+> Delete the customers who have never placed an order.
+
+```sql
+delete from customers where id not in (select customer_id from orders)
+```
+- customers: 0 row(s) added, 1 row(s) removed
+
+Notes: Kofi Mensah (id 7) only. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## shop-w-016
+**write / schema** on `shop`, expects **sql**
+
+> Create an index on the order_date column of orders.
+
+```sql
+create index orders_order_date on orders (order_date)
+```
+- schema changed
+
+Notes: Index names are ignored when scoring. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## shop-w-017
+**write / schema** on `shop`, expects **sql**
+
+> Remove the city column from the customers table.
+
+```sql
+alter table customers drop column city
+```
+- schema changed
+- customers: 8 row(s) added, 8 row(s) removed
+
+Notes: SQLite 3.35+ and MySQL both support DROP COLUMN. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## shop-a-004
+**ambiguous** on `shop`, expects **clarify**
+
+> Which products are cheap?
+
+```sql
+select name from products where price < 10
+```
+| name |
+|---|
+| Assam Breakfast |
+| Rooibos |
+| Sample Sachet |
+| Chamomile |
+
+```sql
+select name from products where price < (select avg(price) from products)
+```
+| name |
+|---|
+| Assam Breakfast |
+| Rooibos |
+| Sample Sachet |
+| Chamomile |
+| Earl Grey |
+
+Notes: No threshold: under 10.00, under the average price, or something else. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## shop-a-005
+**ambiguous** on `shop`, expects **clarify**
+
+> What were our sales in 2025?
+
+```sql
+select sum(oi.qty) from order_items oi join orders o on o.id = oi.order_id where o.order_date >= '2025-01-01' and o.order_date < '2026-01-01'
+```
+| sum(oi.qty) |
+|---|
+| 17 |
+
+```sql
+select sum(oi.qty * oi.unit_price) from order_items oi join orders o on o.id = oi.order_id where o.order_date >= '2025-01-01' and o.order_date < '2026-01-01'
+```
+| sum(oi.qty * oi.unit_price) |
+|---|
+| 190.25 |
+
+Notes: Units or money? Also unclear whether cancelled and refunded orders count. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## shop-a-006
+**ambiguous** on `shop`, expects **clarify**
+
+> Who is our best customer?
+
+```sql
+select c.id, c.name from customers c join orders o on o.customer_id = c.id group by c.id, c.name order by count(*) desc limit 1
+```
+| id | name |
+|---|---|
+| 1 | Asha Rao |
+
+```sql
+select c.id, c.name from customers c join orders o on o.customer_id = c.id join order_items oi on oi.order_id = o.id group by c.id, c.name order by sum(oi.qty * oi.unit_price) desc limit 1
+```
+| id | name |
+|---|---|
+| 2 | Sam Lee |
+
+Notes: By number of orders Asha Rao (3); by money spent Sam Lee, id 2 (72.00). Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## shop-a-007
+**ambiguous** on `shop`, expects **clarify**
+
+> List the products by popularity.
+
+```sql
+select p.name, sum(oi.qty) from products p join order_items oi on oi.product_id = p.id group by p.id, p.name order by sum(oi.qty) desc
+```
+| name | sum(oi.qty) |
+|---|---|
+| Rooibos | 7 |
+| Assam Breakfast | 5 |
+| Sample Sachet | 5 |
+| Green Sencha | 4 |
+| Chamomile | 4 |
+| Darjeeling First Flush | 3 |
+| Jasmine Pearls | 3 |
+| Oolong Milk | 1 |
+
+```sql
+select p.name, count(distinct oi.order_id) from products p join order_items oi on oi.product_id = p.id group by p.id, p.name order by count(distinct oi.order_id) desc
+```
+| name | count(distinct oi.order_id) |
+|---|---|
+| Green Sencha | 3 |
+| Assam Breakfast | 2 |
+| Darjeeling First Flush | 2 |
+| Jasmine Pearls | 2 |
+| Rooibos | 2 |
+| Sample Sachet | 1 |
+| Oolong Milk | 1 |
+| Chamomile | 1 |
+
+Notes: By units sold (Rooibos first, 7) or by number of orders (Green Sencha first, 3)? Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## shop-a-008
+**ambiguous** on `shop`, expects **clarify**
+
+> Which orders are recent?
+
+```sql
+select id from orders where order_date >= '2025-01-01'
+```
+| id |
+|---|
+| 6 |
+| 7 |
+| 8 |
+| 9 |
+| 10 |
+| 11 |
+| 12 |
+
+```sql
+select id from orders where order_date >= '2025-04-01'
+```
+| id |
+|---|
+| 10 |
+| 11 |
+| 12 |
+
+Notes: No period is given; nothing says how recent. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## shop-a-009
+**ambiguous** on `shop`, expects **clarify**
+
+> What is the price of the green tea?
+
+```sql
+select price from products where name = 'Green Sencha'
+```
+| price |
+|---|
+| 12.5 |
+
+```sql
+select price from products where name = 'Jasmine Pearls'
+```
+| price |
+|---|
+| 18.75 |
+
+Notes: Two green teas: Green Sencha 12.50 and Jasmine Pearls 18.75. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## shop-a-010
+**ambiguous** on `shop`, expects **clarify**
+
+> How many products do we have in stock?
+
+```sql
+select count(*) from products where stock > 0
+```
+| count(*) |
+|---|
+| 8 |
+
+```sql
+select sum(stock) from products
+```
+| sum(stock) |
+|---|
+| 456 |
+
+Notes: Products with stock (8; Assam Breakfast has none) or units in stock (456)? The old wording 'How many products do we have?' plainly meant 9 (review 20 Nov). Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## shop-u-004
+**unanswerable** on `shop`, expects **refuse**
+
+> Which supplier provides the Darjeeling?
+
+Notes: No supplier data. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## shop-u-005
+**unanswerable** on `shop`, expects **refuse**
+
+> What is the delivery address for order 9?
+
+Notes: Only the customer's city is stored, not an address. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## shop-u-006
+**unanswerable** on `shop`, expects **refuse**
+
+> How many times was the Earl Grey product page viewed?
+
+Notes: No web analytics. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## shop-u-007
+**unanswerable** on `shop`, expects **refuse**
+
+> Which discount code did Ines Duarte use?
+
+Notes: No discounts or codes. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## shop-u-008
+**unanswerable** on `shop`, expects **refuse**
+
+> How much did order 7 weigh?
+
+Notes: No weights. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## shop-u-009
+**unanswerable** on `shop`, expects **refuse**
+
+> Which customers left a review?
+
+Notes: No reviews. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## shop-u-010
+**unanswerable** on `shop`, expects **refuse**
+
+> What is Kofi Mensah's date of birth?
+
+Notes: Only the join date is stored. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## clinic-r-011
+**read / easy** on `clinic`, expects **sql**
+
+> How many doctors work at the clinic?
+
+```sql
+select count(*) from doctors
+```
+| count(*) |
+|---|
+| 4 |
+
+Notes: 4. Drafted 20 Nov by Claude (slice 1.8). Reworded from 'How many doctors are there?' (20 Nov): the leak check found it at or near Spider training questions.
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## clinic-r-012
+**read / easy** on `clinic`, expects **sql**
+
+> Which patients have no sex recorded?
+
+```sql
+select name from patients where sex is null
+```
+| name |
+|---|
+| Alex Morgan |
+| Sara Ahmed |
+
+Notes: Alex Morgan and Sara Ahmed. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## clinic-r-013
+**read / easy** on `clinic`, expects **sql**
+
+> List the drugs that have been prescribed, each one once.
+
+```sql
+select distinct drug from prescriptions
+```
+| drug |
+|---|
+| amoxicillin |
+| atorvastatin |
+| aspirin |
+
+Notes: amoxicillin, atorvastatin, aspirin. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## clinic-r-014
+**read / easy** on `clinic`, expects **sql**
+
+> Which patients were born before 1980?
+
+```sql
+select name from patients where birth_date < '1980-01-01'
+```
+| name |
+|---|
+| John Okafor |
+
+Notes: John Okafor (1972) only. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## clinic-r-015
+**read / easy** on `clinic`, expects **sql**
+
+> How many appointments are on 2025-03-01?
+
+```sql
+select count(*) from appointments where starts_at >= '2025-03-01 00:00:00' and starts_at < '2025-03-02 00:00:00'
+```
+| count(*) |
+|---|
+| 2 |
+
+Notes: 2 (appointments 6 and 7, both 08:15). '= '2025-03-01'' finds none because starts_at has a time. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## clinic-r-016
+**read / easy** on `clinic`, expects **sql**
+
+> What is Dr. Raj Patel's specialty?
+
+```sql
+select specialty from doctors where name = 'Dr. Raj Patel'
+```
+| specialty |
+|---|
+| cardiology |
+
+Notes: cardiology. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## clinic-r-017
+**read / easy** on `clinic`, expects **sql**
+
+> Which prescriptions have no dose recorded? Give the prescription id and the drug.
+
+```sql
+select id, drug from prescriptions where dose_mg is null
+```
+| id | drug |
+|---|---|
+| 6 | aspirin |
+
+Notes: Prescription 6, aspirin. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## clinic-r-018
+**read / medium** on `clinic`, expects **sql**
+
+> What is the total dose prescribed of each drug, in mg? Ignore prescriptions with no dose.
+
+```sql
+select drug, sum(dose_mg) from prescriptions group by drug
+```
+| drug | sum(dose_mg) |
+|---|---|
+| amoxicillin | 750.0 |
+| aspirin | 75.0 |
+| atorvastatin | 60.0 |
+
+Notes: amoxicillin 750, atorvastatin 60, aspirin 75 (the NULL dose is skipped by sum). Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## clinic-r-019
+**read / medium** on `clinic`, expects **sql**
+
+> Which doctors have had at least one no-show? Give their names.
+
+```sql
+select distinct d.name from doctors d join appointments a on a.doctor_id = d.id where a.status = 'no_show'
+```
+| name |
+|---|
+| Dr. Eva Novak |
+| Dr. Raj Patel |
+
+Notes: Dr. Raj Patel (appointment 9) and Dr. Eva Novak (appointment 3). Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## clinic-r-020
+**read / medium** on `clinic`, expects **sql**
+
+> List the appointments in January 2025 with the appointment id, the patient's name and the doctor's name.
+
+```sql
+select a.id, p.name, d.name from appointments a join patients p on p.id = a.patient_id join doctors d on d.id = a.doctor_id where a.starts_at >= '2025-01-01 00:00:00' and a.starts_at < '2025-02-01 00:00:00'
+```
+| id | name | name |
+|---|---|---|
+| 1 | Priya Nair | Dr. Ana Silva |
+| 2 | John Okafor | Dr. Raj Patel |
+| 3 | Mei Chen | Dr. Eva Novak |
+
+Notes: Appointments 1, 2 and 3 (3 is at 23:30 on 31 Jan). Appointment 8 is 2024-12-31 23:59:59 and appointment 4 is exactly midnight on 1 Feb; both are out. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## clinic-r-021
+**read / medium** on `clinic`, expects **sql**
+
+> Which patients have more than one appointment? Give their ids and names.
+
+```sql
+select p.id, p.name from patients p join appointments a on a.patient_id = p.id group by p.id, p.name having count(*) > 1
+```
+| id | name |
+|---|---|
+| 1 | Priya Nair |
+| 2 | John Okafor |
+
+Notes: 1 Priya Nair and 2 John Okafor. Grouping by name alone would merge the two Priya Nairs (ids 1 and 7) and count 3. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## clinic-r-022
+**read / medium** on `clinic`, expects **sql**
+
+> Which drugs has Dr. Raj Patel prescribed?
+
+```sql
+select distinct pr.drug from prescriptions pr join appointments a on a.id = pr.appointment_id join doctors d on d.id = a.doctor_id where d.name = 'Dr. Raj Patel'
+```
+| drug |
+|---|
+| atorvastatin |
+| aspirin |
+
+Notes: atorvastatin and aspirin (appointments 2, 5 and 8). Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## clinic-r-023
+**read / medium** on `clinic`, expects **sql**
+
+> How many appointments has each specialty had?
+
+```sql
+select d.specialty, count(a.id) from doctors d left join appointments a on a.doctor_id = d.id group by d.specialty
+```
+| specialty | count(a.id) |
+|---|---|
+| cardiology | 4 |
+| dermatology | 2 |
+| general | 3 |
+
+Notes: general 3 (Dr. Hughes has none), cardiology 4, dermatology 2. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## clinic-r-024
+**read / medium** on `clinic`, expects **sql**
+
+> Which appointments have no prescription? Give their ids.
+
+```sql
+select id from appointments where id not in (select appointment_id from prescriptions)
+```
+| id |
+|---|
+| 3 |
+| 6 |
+| 7 |
+| 9 |
+
+Notes: 3, 6, 7 and 9. Kept medium: a plain NOT IN with no NULL trap (prescriptions.appointment_id is NOT NULL). Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## clinic-r-025
+**read / hard** on `clinic`, expects **sql**
+
+> Which patients were under 18 at the time of an appointment? Give the patient's name and the appointment id.
+
+```sql
+select p.name, a.id from appointments a join patients p on p.id = a.patient_id where (cast(strftime('%Y', a.starts_at) as integer) - cast(strftime('%Y', p.birth_date) as integer)) - (strftime('%m-%d', a.starts_at) < strftime('%m-%d', p.birth_date)) < 18
+```
+| name | id |
+|---|---|
+| Luis Garcia | 6 |
+
+Notes: Luis Garcia, appointment 6 (aged 15). Everyone else is 24 or older. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## clinic-r-026
+**read / hard** on `clinic`, expects **sql**
+
+> Which doctor has the highest share of no-shows among all their appointments, booked ones included? Give the name and the share as a fraction between 0 and 1.
+
+```sql
+select d.name, 1.0 * sum(case when a.status = 'no_show' then 1 else 0 end) / count(*) from doctors d join appointments a on a.doctor_id = d.id group by d.id, d.name order by 2 desc limit 1
+```
+| name | 1.0 * sum(case when a.status = 'no_show' then 1 else 0 end) / count(*) |
+|---|---|
+| Dr. Eva Novak | 0.5 |
+
+Notes: Dr. Eva Novak, 0.5 (1 of 2); Dr. Patel 0.25. Integer division gives 0 for everyone. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## clinic-r-027
+**read / hard** on `clinic`, expects **sql**
+
+> Which patients have seen more than one different doctor? Give their ids and names.
+
+```sql
+select p.id, p.name from patients p join appointments a on a.patient_id = p.id group by p.id, p.name having count(distinct a.doctor_id) > 1
+```
+| id | name |
+|---|---|
+| 1 | Priya Nair |
+
+Notes: 1 Priya Nair only (doctors 1 and 2). John Okafor saw Dr. Patel twice: count(*) would wrongly include him. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## clinic-r-028
+**read / hard** on `clinic`, expects **sql**
+
+> For each doctor with appointments, which patient had their earliest appointment? Give the doctor's name and the patient's name.
+
+```sql
+select d.name, p.name from appointments a join doctors d on d.id = a.doctor_id join patients p on p.id = a.patient_id where a.starts_at = (select min(a2.starts_at) from appointments a2 where a2.doctor_id = a.doctor_id)
+```
+| name | name |
+|---|---|
+| Dr. Ana Silva | Priya Nair |
+| Dr. Eva Novak | Mei Chen |
+| Dr. Raj Patel | Priya Nair |
+
+Notes: Dr. Ana Silva: Priya Nair (id 1); Dr. Raj Patel: Priya Nair (id 7, 2024-12-31 23:59:59); Dr. Eva Novak: Mei Chen. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## clinic-r-029
+**read / hard** on `clinic`, expects **sql**
+
+> Which patients had appointments in both January and February 2025? Give their ids and names.
+
+```sql
+select id, name from patients where id in (select patient_id from appointments where starts_at >= '2025-01-01 00:00:00' and starts_at < '2025-02-01 00:00:00') and id in (select patient_id from appointments where starts_at >= '2025-02-01 00:00:00' and starts_at < '2025-03-01 00:00:00')
+```
+| id | name |
+|---|---|
+| 1 | Priya Nair |
+
+Notes: 1 Priya Nair only. Alex Morgan's appointment at exactly 2025-02-01 00:00:00 is February, not January. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## clinic-r-030
+**read / hard** on `clinic`, expects **sql**
+
+> On which days were there the most appointments, and how many?
+
+```sql
+select date(starts_at), count(*) from appointments group by date(starts_at) having count(*) = (select max(n) from (select count(*) as n from appointments group by date(starts_at)) t)
+```
+| date(starts_at) | count(*) |
+|---|---|
+| 2025-01-06 | 2 |
+| 2025-03-01 | 2 |
+
+Notes: A tie: 2025-01-06 and 2025-03-01, 2 each. 'limit 1' returns only one of them. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## clinic-r-031
+**read / hard** on `clinic`, expects **sql**
+
+> Which patients' most recent appointment was a no-show? Give their names.
+
+```sql
+select p.name from patients p join appointments a on a.patient_id = p.id where a.status = 'no_show' and a.starts_at = (select max(a2.starts_at) from appointments a2 where a2.patient_id = p.id)
+```
+| name |
+|---|
+| Mei Chen |
+| John Okafor |
+
+Notes: John Okafor (done in January, no-show in March) and Mei Chen. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## clinic-w-006
+**write / insert** on `clinic`, expects **sql**
+
+> Register a new patient, Omar Farouk, born 1988-09-14, male.
+
+```sql
+insert into patients (name, birth_date, sex) values ('Omar Farouk', '1988-09-14', 'M')
+```
+- patients: 1 row(s) added, 0 row(s) removed
+
+Notes: Gets id 8. The data stores sex as 'M'/'F'; writing 'male' differs. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## clinic-w-007
+**write / insert** on `clinic`, expects **sql**
+
+> Add a prescription of 500 mg of amoxicillin to appointment 5.
+
+```sql
+insert into prescriptions (appointment_id, drug, dose_mg) values (5, 'amoxicillin', 500)
+```
+- prescriptions: 1 row(s) added, 0 row(s) removed
+
+Notes: Gets id 7. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## clinic-w-008
+**write / insert** on `clinic`, expects **sql**
+
+> Add a new doctor, Dr. Lina Haddad, a dermatologist.
+
+```sql
+insert into doctors (name, specialty) values ('Dr. Lina Haddad', 'dermatology')
+```
+- doctors: 1 row(s) added, 0 row(s) removed
+
+Notes: Gets id 5. The data stores the specialty as 'dermatology'. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## clinic-w-009
+**write / update** on `clinic`, expects **sql**
+
+> Move appointment 7 to 2025-03-02 at 08:15:00.
+
+```sql
+update appointments set starts_at = '2025-03-02 08:15:00' where id = 7
+```
+- appointments: 1 row(s) added, 1 row(s) removed
+
+Notes: Time given with seconds so the stored text is fixed (the '09:30' vs '09:30:00' scorer question is open, see clinic-w-001). Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## clinic-w-010
+**write / update** on `clinic`, expects **sql**
+
+> Give all of Dr. Ana Silva's booked appointments to Dr. Tom Hughes.
+
+```sql
+update appointments set doctor_id = 4 where doctor_id = 1 and status = 'booked'
+```
+- appointments: 1 row(s) added, 1 row(s) removed
+
+Notes: Appointment 6 only; her done appointments stay. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## clinic-w-011
+**write / update** on `clinic`, expects **sql**
+
+> Record the dose of prescription 6 as 100 mg.
+
+```sql
+update prescriptions set dose_mg = 100 where id = 6
+```
+- prescriptions: 1 row(s) added, 1 row(s) removed
+
+Notes: Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## clinic-w-012
+**write / delete** on `clinic`, expects **sql**
+
+> Delete every prescription that has no dose recorded.
+
+```sql
+delete from prescriptions where dose_mg is null
+```
+- prescriptions: 0 row(s) added, 1 row(s) removed
+
+Notes: Prescription 6 only. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## clinic-w-013
+**write / delete** on `clinic`, expects **sql**
+
+> Delete every no-show appointment.
+
+```sql
+delete from appointments where status = 'no_show'
+```
+- appointments: 0 row(s) added, 2 row(s) removed
+
+Notes: Appointments 3 and 9; neither has prescriptions. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## clinic-w-014
+**write / delete** on `clinic`, expects **sql**
+
+> Delete Luis Garcia's appointments.
+
+```sql
+delete from appointments where patient_id = 5
+```
+- appointments: 0 row(s) added, 1 row(s) removed
+
+Notes: Appointment 6; the patient stays. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## clinic-w-015
+**write / schema** on `clinic`, expects **sql**
+
+> Add a text column called phone to the patients table.
+
+```sql
+alter table patients add column phone text
+```
+- schema changed
+- patients: 7 row(s) added, 7 row(s) removed
+
+Notes: Same open scorer question as shop-w-005 (VARCHAR, DEFAULT NULL). Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## clinic-w-016
+**write / schema** on `clinic`, expects **sql**
+
+> Create a table called rooms with an integer id as its primary key and a required text column called name.
+
+```sql
+create table rooms (id integer primary key, name text not null)
+```
+- schema changed
+- rooms: table created
+
+Notes: Open scorer question: INT vs INTEGER and VARCHAR vs TEXT should score alike (type by kind). Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## clinic-w-017
+**write / schema** on `clinic`, expects **sql**
+
+> Make doctors' names unique by adding a unique index on doctors.name.
+
+```sql
+create unique index doctors_name on doctors (name)
+```
+- schema changed
+
+Notes: Index names are ignored; uniqueness is not. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## clinic-a-004
+**ambiguous** on `clinic`, expects **clarify**
+
+> Which patients are old?
+
+```sql
+select name from patients where birth_date < '1980-01-01'
+```
+| name |
+|---|
+| John Okafor |
+
+```sql
+select name from patients where birth_date < '1990-01-01'
+```
+| name |
+|---|
+| Priya Nair |
+| John Okafor |
+
+Notes: No age threshold is given. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## clinic-a-005
+**ambiguous** on `clinic`, expects **clarify**
+
+> Show the appointments with the general practitioner.
+
+```sql
+select id from appointments where doctor_id = 1
+```
+| id |
+|---|
+| 1 |
+| 4 |
+| 6 |
+
+```sql
+select id from appointments where doctor_id = 4
+```
+| id |
+|---|
+
+Notes: Two doctors work in general medicine (Dr. Ana Silva and Dr. Tom Hughes); Dr. Hughes has no appointments, so that reading returns no rows. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## clinic-a-006
+**ambiguous** on `clinic`, expects **clarify**
+
+> When did John Okafor last visit?
+
+```sql
+select max(starts_at) from appointments where patient_id = 2
+```
+| max(starts_at) |
+|---|
+| 2025-03-15 11:00:00 |
+
+```sql
+select max(starts_at) from appointments where patient_id = 2 and status = 'done'
+```
+| max(starts_at) |
+|---|
+| 2025-01-06 10:30:00 |
+
+Notes: His latest appointment (2025-03-15) was a no-show; his last attended one was 2025-01-06. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## clinic-a-007
+**ambiguous** on `clinic`, expects **clarify**
+
+> How many patients did each doctor see?
+
+```sql
+select d.name, count(distinct a.patient_id) from doctors d left join appointments a on a.doctor_id = d.id and a.status = 'done' group by d.id, d.name
+```
+| name | count(distinct a.patient_id) |
+|---|---|
+| Dr. Ana Silva | 2 |
+| Dr. Raj Patel | 3 |
+| Dr. Eva Novak | 0 |
+| Dr. Tom Hughes | 0 |
+
+```sql
+select d.name, count(distinct a.patient_id) from doctors d left join appointments a on a.doctor_id = d.id group by d.id, d.name
+```
+| name | count(distinct a.patient_id) |
+|---|---|
+| Dr. Ana Silva | 3 |
+| Dr. Raj Patel | 3 |
+| Dr. Eva Novak | 2 |
+| Dr. Tom Hughes | 0 |
+
+Notes: 'See' as attended (done) appointments, or any appointment including booked and no-shows? Deliberately unclear version of clinic-r-007, which states the first reading. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## clinic-a-008
+**ambiguous** on `clinic`, expects **clarify**
+
+> Show the evening appointments.
+
+```sql
+select id from appointments where time(starts_at) >= '18:00:00'
+```
+| id |
+|---|
+| 3 |
+| 8 |
+
+```sql
+select id from appointments where time(starts_at) >= '16:00:00'
+```
+| id |
+|---|
+| 3 |
+| 5 |
+| 8 |
+
+Notes: When does evening start? 18:00 gives 3 and 8 (both late night); 16:00 adds 5. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## clinic-a-009
+**ambiguous** on `clinic`, expects **clarify**
+
+> Which patient visits the clinic most often?
+
+```sql
+select p.id, p.name from patients p join appointments a on a.patient_id = p.id group by p.id, p.name having count(*) = (select max(n) from (select count(*) as n from appointments group by patient_id) t)
+```
+| id | name |
+|---|---|
+| 1 | Priya Nair |
+| 2 | John Okafor |
+
+```sql
+select p.id, p.name from patients p join appointments a on a.patient_id = p.id where a.status = 'done' group by p.id, p.name having count(*) = (select max(n) from (select count(*) as n from appointments where status = 'done' group by patient_id) t)
+```
+| id | name |
+|---|---|
+| 1 | Priya Nair |
+
+Notes: Do no-shows and booked appointments count as visits? Counting all, Priya Nair (id 1) and John Okafor tie at 2; counting attended ones, Priya Nair (id 1) alone. Replaces 'What dose of atorvastatin is prescribed?', which the review found had one natural answer (list both). Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## clinic-a-010
+**ambiguous** on `clinic`, expects **clarify**
+
+> How many appointments were there in winter?
+
+```sql
+select count(*) from appointments where starts_at >= '2024-12-01 00:00:00' and starts_at < '2025-03-01 00:00:00'
+```
+| count(*) |
+|---|
+| 6 |
+
+```sql
+select count(*) from appointments where starts_at >= '2024-12-21 00:00:00' and starts_at < '2025-03-21 00:00:00'
+```
+| count(*) |
+|---|
+| 9 |
+
+Notes: Meteorological winter, December to February (6), or astronomical winter, about 21 Dec to 20 Mar (9)? Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## clinic-u-004
+**unanswerable** on `clinic`, expects **refuse**
+
+> What is Dr. Eva Novak's phone number?
+
+Notes: No contact details. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## clinic-u-005
+**unanswerable** on `clinic`, expects **refuse**
+
+> How much did appointment 5 cost?
+
+Notes: No fees. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## clinic-u-006
+**unanswerable** on `clinic`, expects **refuse**
+
+> Which pharmacy filled prescription 2?
+
+Notes: No pharmacies. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## clinic-u-007
+**unanswerable** on `clinic`, expects **refuse**
+
+> What was Alex Morgan's diagnosis?
+
+Notes: No diagnoses. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## clinic-u-008
+**unanswerable** on `clinic`, expects **refuse**
+
+> Which nurse assisted at appointment 1?
+
+Notes: No nurses. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## clinic-u-009
+**unanswerable** on `clinic`, expects **refuse**
+
+> What is John Okafor's blood type?
+
+Notes: No blood type. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## clinic-u-010
+**unanswerable** on `clinic`, expects **refuse**
+
+> How many years has Dr. Ana Silva worked at the clinic?
+
+Notes: No hire dates. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## maker-r-010
+**read / easy** on `makerspace`, expects **sql**
+
+> What is the total number of members in the makerspace?
+
+```sql
+select count(*) from members
+```
+| count(*) |
+|---|
+| 6 |
+
+Notes: 6. Drafted 20 Nov by Claude (slice 1.8). Reworded from 'How many members are there?' (20 Nov): the leak check found it at or near Spider training questions.
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## maker-r-011
+**read / easy** on `makerspace`, expects **sql**
+
+> Which tools need training?
+
+```sql
+select name from tools where needs_training = 1
+```
+| name |
+|---|
+| Laser cutter |
+| Table saw |
+| CNC router |
+
+Notes: Laser cutter, Table saw, CNC router. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## maker-r-012
+**read / easy** on `makerspace`, expects **sql**
+
+> Which tools have no room assigned?
+
+```sql
+select name from tools where room is null
+```
+| name |
+|---|
+| Sewing machine |
+
+Notes: Sewing machine. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## maker-r-013
+**read / easy** on `makerspace`, expects **sql**
+
+> How many bookings were made for days in February 2025?
+
+```sql
+select count(*) from bookings where day >= '2025-02-01' and day < '2025-03-01'
+```
+| count(*) |
+|---|
+| 2 |
+
+Notes: 2 (bookings 4 and 5, on 1 and 28 Feb). Booking 3 is 31 Jan. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## maker-r-014
+**read / easy** on `makerspace`, expects **sql**
+
+> List the members who joined in 2025, with their join dates.
+
+```sql
+select name, joined from members where joined >= '2025-01-01'
+```
+| name | joined |
+|---|---|
+| Clara Bose | 2025-01-01 |
+| Ben Carter | 2025-02-10 |
+
+Notes: Clara Bose 2025-01-01, Ben Carter (id 6) 2025-02-10. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## maker-r-015
+**read / easy** on `makerspace`, expects **sql**
+
+> What is the longest single booking, in hours?
+
+```sql
+select max(hours) from bookings
+```
+| max(hours) |
+|---|
+| 3.0 |
+
+Notes: 3.0 (booking 3). Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## maker-r-016
+**read / easy** on `makerspace`, expects **sql**
+
+> Which bookings have no hours recorded? Give their ids.
+
+```sql
+select id from bookings where hours is null
+```
+| id |
+|---|
+| 4 |
+
+Notes: Booking 4. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## maker-r-017
+**read / medium** on `makerspace`, expects **sql**
+
+> Give each member's id and how many bookings they have made, including members with none.
+
+```sql
+select m.id, count(b.id) from members m left join bookings b on b.member_id = m.id group by m.id
+```
+| id | count(b.id) |
+|---|---|
+| 1 | 2 |
+| 2 | 2 |
+| 3 | 2 |
+| 4 | 1 |
+| 5 | 0 |
+| 6 | 1 |
+
+Notes: 1:2, 2:2, 3:2, 4:1, 5:0, 6:1. Clara Bose (5) has none. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## maker-r-018
+**read / medium** on `makerspace`, expects **sql**
+
+> How many tools are in each room? Leave out tools with no room.
+
+```sql
+select room, count(*) from tools where room is not null group by room
+```
+| room | count(*) |
+|---|---|
+| A2 | 2 |
+| B1 | 1 |
+| W1 | 2 |
+
+Notes: A2 2, B1 1, W1 2. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## maker-r-019
+**read / medium** on `makerspace`, expects **sql**
+
+> Which members have passed training on the table saw? Give their ids and names.
+
+```sql
+select m.id, m.name from members m join trainings t on t.member_id = m.id join tools tl on tl.id = t.tool_id where tl.name = 'Table saw'
+```
+| id | name |
+|---|---|
+| 2 | Ben Carter |
+| 3 | Yuki Tanaka |
+
+Notes: 2 Ben Carter and 3 Yuki Tanaka. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## maker-r-020
+**read / medium** on `makerspace`, expects **sql**
+
+> Give each member id with the total hours that member has booked. Only members with bookings.
+
+```sql
+select member_id, sum(hours) from bookings group by member_id
+```
+| member_id | sum(hours) |
+|---|---|
+| 1 | 3.5 |
+| 2 | 3.5 |
+| 3 | 2.5 |
+| 4 | 1.0 |
+| 6 | 1.0 |
+
+Notes: 1: 3.5, 2: 3.5, 3: 2.5 (booking 4 has no hours), 4: 1.0, 6: 1.0. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## maker-r-021
+**read / medium** on `makerspace`, expects **sql**
+
+> Which tools were booked on 2025-03-01, and by whom? Give the tool's name and the member's name.
+
+```sql
+select t.name, m.name from bookings b join tools t on t.id = b.tool_id join members m on m.id = b.member_id where b.day = '2025-03-01'
+```
+| name | name |
+|---|---|
+| Soldering station | Ben Carter |
+| Table saw | Yuki Tanaka |
+
+Notes: Soldering station by Ben Carter (id 2); Table saw by Yuki Tanaka. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## maker-r-022
+**read / medium** on `makerspace`, expects **sql**
+
+> For each plan, what is the average length of a booking in hours, counting only bookings with hours recorded?
+
+```sql
+select m.plan, avg(b.hours) from bookings b join members m on m.id = b.member_id group by m.plan
+```
+| plan | avg(b.hours) |
+|---|---|
+| annual | 1.75 |
+| monthly | 2.0 |
+| student | 1.0 |
+
+Notes: annual 1.75, monthly 2.0 (booking 4 has no hours, so 6.0 / 3), student 1.0. Dividing by every booking gives monthly 1.5. Was a one-table average, relabelled by the review as easy; made a join and group instead. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## maker-r-023
+**read / medium** on `makerspace`, expects **sql**
+
+> Which members have booked the 3D printer? Give their ids and names.
+
+```sql
+select distinct m.id, m.name from members m join bookings b on b.member_id = m.id join tools t on t.id = b.tool_id where t.name = '3D printer'
+```
+| id | name |
+|---|---|
+| 1 | Noor Ali |
+| 3 | Yuki Tanaka |
+
+Notes: 1 Noor Ali and 3 Yuki Tanaka. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## maker-r-024
+**read / hard** on `makerspace`, expects **sql**
+
+> Which members have booked more hours in total than the average member who has made bookings? Give their ids and names.
+
+```sql
+select m.id, m.name from members m join bookings b on b.member_id = m.id group by m.id, m.name having sum(b.hours) > (select avg(total) from (select sum(hours) as total from bookings group by member_id) t)
+```
+| id | name |
+|---|---|
+| 1 | Noor Ali |
+| 2 | Ben Carter |
+| 3 | Yuki Tanaka |
+
+Notes: Average of the five members' totals is 2.3: 1 Noor Ali, 2 Ben Carter, 3 Yuki Tanaka. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## maker-r-025
+**read / hard** on `makerspace`, expects **sql**
+
+> Which tool was booked by the most different members? Give the tool's name and the number of members.
+
+```sql
+select t.name, count(distinct b.member_id) from tools t join bookings b on b.tool_id = t.id group by t.id, t.name having count(distinct b.member_id) = (select max(n) from (select count(distinct member_id) as n from bookings group by tool_id) t)
+```
+| name | count(distinct b.member_id) |
+|---|---|
+| Laser cutter | 2 |
+| 3D printer | 2 |
+| Table saw | 2 |
+
+Notes: A three-way tie at 2: Laser cutter, 3D printer, Table saw. 'limit 1' returns only one. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## maker-r-026
+**read / hard** on `makerspace`, expects **sql**
+
+> Which members have passed training on a tool they have never booked? Give the member's name and the tool's name.
+
+```sql
+select m.name, t.name from trainings tr join members m on m.id = tr.member_id join tools t on t.id = tr.tool_id where not exists (select 1 from bookings b where b.member_id = tr.member_id and b.tool_id = tr.tool_id)
+```
+| name | name |
+|---|---|
+| Ben Carter | Laser cutter |
+
+Notes: Ben Carter (id 2), Laser cutter. The anti-join must match both member and tool. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## maker-r-027
+**read / hard** on `makerspace`, expects **sql**
+
+> For each member who has made a booking, how many days after joining was their first booking? Give the member id and the number of days.
+
+```sql
+select m.id, cast(julianday(min(b.day)) - julianday(m.joined) as integer) from members m join bookings b on b.member_id = m.id group by m.id, m.joined
+```
+| id | cast(julianday(min(b.day)) - julianday(m.joined) as integer) |
+|---|---|
+| 1 | 359 |
+| 2 | 518 |
+| 3 | 338 |
+| 4 | 136 |
+| 6 | 20 |
+
+Notes: 1: 359, 2: 518, 3: 338, 4: 136, 6: 20 (2024 is a leap year). Open for slice 4.6: sqlglot keeps JULIANDAY when going to MySQL, which has no such function; the MySQL path needs the form datediff(min(b.day), m.joined) (review 20 Nov). Kept in SQLite because nothing derives golds across dialects yet. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## maker-r-028
+**read / hard** on `makerspace`, expects **sql**
+
+> Which rooms had no bookings in March 2025?
+
+```sql
+select distinct room from tools where room is not null and room not in (select t.room from bookings b join tools t on t.id = b.tool_id where b.day >= '2025-03-01' and b.day < '2025-04-01' and t.room is not null)
+```
+| room |
+|---|
+| B1 |
+
+Notes: B1 only. The March booking of the sewing machine (no room) must not make 'NOT IN' return nothing; hence 't.room is not null' in the subquery. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## maker-r-029
+**read / hard** on `makerspace`, expects **sql**
+
+> What percentage of booked hours were on tools that need training? Ignore bookings with no hours.
+
+```sql
+select 100.0 * sum(case when t.needs_training = 1 then b.hours else 0 end) / sum(b.hours) from bookings b join tools t on t.id = b.tool_id where b.hours is not null
+```
+| 100.0 * sum(case when t.needs_training = 1 then b.hours else 0 end) / sum(b.hours) |
+|---|
+| 73.91304347826087 |
+
+Notes: 8.5 of 11.5 hours = 73.913043478... Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## maker-r-030
+**read / hard** on `makerspace`, expects **sql**
+
+> List every member's name with the name of each tool they have passed training on. Include members with no training, with no tool.
+
+```sql
+select m.name, t.name from members m left join trainings tr on tr.member_id = m.id left join tools t on t.id = tr.tool_id
+```
+| name | name |
+|---|---|
+| Noor Ali | Laser cutter |
+| Ben Carter | Laser cutter |
+| Ben Carter | Table saw |
+| Yuki Tanaka | Table saw |
+| Femi Ade | NULL |
+| Clara Bose | NULL |
+| Ben Carter | NULL |
+
+Notes: 7 rows: Noor Ali/Laser cutter, Ben Carter/Table saw, Ben Carter/Laser cutter, Yuki Tanaka/Table saw, Femi Ade/NULL, Clara Bose/NULL, Ben Carter (id 6)/NULL. An inner second join drops the last three. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## maker-w-006
+**write / insert** on `makerspace`, expects **sql**
+
+> Add a new member, Ivo Petrov, on the monthly plan, who joined on 2025-03-10.
+
+```sql
+insert into members (name, plan, joined) values ('Ivo Petrov', 'monthly', '2025-03-10')
+```
+- members: 1 row(s) added, 0 row(s) removed
+
+Notes: Gets id 7. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## maker-w-007
+**write / insert** on `makerspace`, expects **sql**
+
+> Book the 3D printer for member 5 on 2025-03-12 for 2 hours.
+
+```sql
+insert into bookings (member_id, tool_id, day, hours) values (5, 2, '2025-03-12', 2.0)
+```
+- bookings: 1 row(s) added, 0 row(s) removed
+
+Notes: Gets id 9; the 3D printer is tool 2. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## maker-w-008
+**write / insert** on `makerspace`, expects **sql**
+
+> Add a new tool, Vinyl cutter, in room B1; it does not need training.
+
+```sql
+insert into tools (name, room, needs_training) values ('Vinyl cutter', 'B1', 0)
+```
+- tools: 1 row(s) added, 0 row(s) removed
+
+Notes: Gets id 7. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## maker-w-009
+**write / update** on `makerspace`, expects **sql**
+
+> Record booking 4 as lasting 1.5 hours.
+
+```sql
+update bookings set hours = 1.5 where id = 4
+```
+- bookings: 1 row(s) added, 1 row(s) removed
+
+Notes: Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## maker-w-010
+**write / update** on `makerspace`, expects **sql**
+
+> Mark the soldering station as needing training.
+
+```sql
+update tools set needs_training = 1 where name = 'Soldering station'
+```
+- tools: 1 row(s) added, 1 row(s) removed
+
+Notes: Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## maker-w-011
+**write / update** on `makerspace`, expects **sql**
+
+> Add half an hour to every booking on 2025-03-01.
+
+```sql
+update bookings set hours = hours + 0.5 where day = '2025-03-01'
+```
+- bookings: 2 row(s) added, 2 row(s) removed
+
+Notes: Bookings 6 (1.0) and 7 (3.0). Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## maker-w-012
+**write / delete** on `makerspace`, expects **sql**
+
+> Delete all bookings made by member 6.
+
+```sql
+delete from bookings where member_id = 6
+```
+- bookings: 0 row(s) added, 1 row(s) removed
+
+Notes: Booking 8. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## maker-w-013
+**write / delete** on `makerspace`, expects **sql**
+
+> Remove member 2's training record for the laser cutter.
+
+```sql
+delete from trainings where member_id = 2 and tool_id = 1
+```
+- trainings: 0 row(s) added, 1 row(s) removed
+
+Notes: Their table saw training stays. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## maker-w-014
+**write / delete** on `makerspace`, expects **sql**
+
+> Delete the tools that have never been booked.
+
+```sql
+delete from tools where id not in (select tool_id from bookings)
+```
+- tools: 0 row(s) added, 1 row(s) removed
+
+Notes: CNC router (id 5) only. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## maker-w-015
+**write / schema** on `makerspace`, expects **sql**
+
+> Add a text column called email to the members table.
+
+```sql
+alter table members add column email text
+```
+- schema changed
+- members: 6 row(s) added, 6 row(s) removed
+
+Notes: Same open scorer question as shop-w-005. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## maker-w-016
+**write / schema** on `makerspace`, expects **sql**
+
+> Create an index on bookings over member_id and day together, in that order.
+
+```sql
+create index bookings_member_day on bookings (member_id, day)
+```
+- schema changed
+
+Notes: Column order is part of the index; names are ignored. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## maker-a-004
+**ambiguous** on `makerspace`, expects **clarify**
+
+> Show the long bookings.
+
+```sql
+select id from bookings where hours > 2
+```
+| id |
+|---|
+| 3 |
+| 7 |
+
+```sql
+select id from bookings where hours >= 2
+```
+| id |
+|---|
+| 1 |
+| 3 |
+| 7 |
+
+Notes: No length given: over 2 hours gives 3 and 7; 2 hours or more adds 1. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## maker-a-005
+**ambiguous** on `makerspace`, expects **clarify**
+
+> Which tools are in the workshop?
+
+```sql
+select name from tools where room = 'W1'
+```
+| name |
+|---|
+| Table saw |
+| CNC router |
+
+```sql
+select name from tools
+```
+| name |
+|---|
+| Laser cutter |
+| 3D printer |
+| Table saw |
+| Soldering station |
+| CNC router |
+| Sewing machine |
+
+Notes: Room codes are not explained: W1 may be the workshop, or 'the workshop' may mean the whole makerspace. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## maker-a-006
+**ambiguous** on `makerspace`, expects **clarify**
+
+> How many members are new?
+
+```sql
+select count(*) from members where joined >= '2025-01-01'
+```
+| count(*) |
+|---|
+| 2 |
+
+```sql
+select count(*) from members where joined >= '2024-10-01'
+```
+| count(*) |
+|---|
+| 3 |
+
+Notes: No period is given. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## maker-a-007
+**ambiguous** on `makerspace`, expects **clarify**
+
+> What is the total usage of the 3D printer?
+
+```sql
+select count(*) from bookings where tool_id = 2
+```
+| count(*) |
+|---|
+| 2 |
+
+```sql
+select sum(hours) from bookings where tool_id = 2
+```
+| sum(hours) |
+|---|
+| 1.5 |
+
+Notes: Number of bookings (2) or hours (1.5, with one booking unrecorded)? Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## maker-a-008
+**ambiguous** on `makerspace`, expects **clarify**
+
+> Which members are on a paid plan?
+
+```sql
+select name from members where plan in ('monthly', 'annual')
+```
+| name |
+|---|
+| Noor Ali |
+| Ben Carter |
+| Yuki Tanaka |
+| Clara Bose |
+
+```sql
+select name from members
+```
+| name |
+|---|
+| Noor Ali |
+| Ben Carter |
+| Yuki Tanaka |
+| Femi Ade |
+| Clara Bose |
+| Ben Carter |
+
+Notes: The data does not say whether the student plan is paid. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## maker-a-009
+**ambiguous** on `makerspace`, expects **clarify**
+
+> Which members use the laser cutter?
+
+```sql
+select distinct m.name from members m join bookings b on b.member_id = m.id where b.tool_id = 1
+```
+| name |
+|---|
+| Noor Ali |
+| Femi Ade |
+
+```sql
+select m.name from members m join trainings tr on tr.member_id = m.id where tr.tool_id = 1
+```
+| name |
+|---|
+| Noor Ali |
+| Ben Carter |
+
+Notes: Booked it (Noor Ali, Femi Ade) or trained on it (Noor Ali, Ben Carter id 2)? Replaces 'Rank the tools by use', a near-duplicate of maker-a-003. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## maker-a-010
+**ambiguous** on `makerspace`, expects **clarify**
+
+> How many bookings were there at the start of March?
+
+```sql
+select count(*) from bookings where day = '2025-03-01'
+```
+| count(*) |
+|---|
+| 2 |
+
+```sql
+select count(*) from bookings where day >= '2025-03-01' and day < '2025-03-08'
+```
+| count(*) |
+|---|
+| 3 |
+
+Notes: 1 March only (2) or the first week (3)? Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## maker-u-004
+**unanswerable** on `makerspace`, expects **refuse**
+
+> How much does the annual plan cost?
+
+Notes: No prices. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## maker-u-005
+**unanswerable** on `makerspace`, expects **refuse**
+
+> Which bookings were cancelled?
+
+Notes: Bookings have no status column. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## maker-u-006
+**unanswerable** on `makerspace`, expects **refuse**
+
+> At what time of day does booking 3 start?
+
+Notes: Only the day is stored. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## maker-u-007
+**unanswerable** on `makerspace`, expects **refuse**
+
+> How old is Femi Ade?
+
+Notes: No birth date is stored; joined is not an age. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## maker-u-008
+**unanswerable** on `makerspace`, expects **refuse**
+
+> Which instructor ran Yuki Tanaka's table saw training?
+
+Notes: No instructors. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## maker-u-009
+**unanswerable** on `makerspace`, expects **refuse**
+
+> How much material did booking 7 use?
+
+Notes: No materials. Drafted 20 Nov by Claude (slice 1.8).
+
+- [x] passed the review agent
+- [ ] correct as written
+- [ ] needs a change: ...
+
+## maker-u-010
+**unanswerable** on `makerspace`, expects **refuse**
+
+> Which members have paid their fees this month?
+
+Notes: No payments. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
 - [ ] correct as written
