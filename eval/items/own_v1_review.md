@@ -1,6 +1,6 @@
 # Review sheet: own_v1.jsonl
 
-0 of 60 verified. Check the question, the gold query and its result; tick the box or write the change you want.
+0 of 60 verified by the user, 60 by the review agent. Check the question, the gold query and its result; tick the box or write the change you want.
 
 For writes, an updated row shows as one row removed (old values) and one added (new values).
 
@@ -18,6 +18,7 @@ select count(*) from customers
 
 Notes: Expected 8.
 
+- [x] passed the review agent
 - [ ] correct as written
 - [ ] needs a change: ...
 
@@ -35,6 +36,7 @@ select name from products where stock = 0
 
 Notes: Expected Assam Breakfast.
 
+- [x] passed the review agent
 - [ ] correct as written
 - [ ] needs a change: ...
 
@@ -53,6 +55,7 @@ select name, email from customers where city = 'Leeds'
 
 Notes: Sam Lee (id 2) and Lena Vogel.
 
+- [x] passed the review agent
 - [ ] correct as written
 - [ ] needs a change: ...
 
@@ -70,6 +73,7 @@ select count(*) from orders where lower(status) = 'paid'
 
 Notes: Trap: status is stored as paid, Paid and PAID. All mean paid, so 8; an exact match gives 6. All three spellings count, as in shop-r-007, r-008 and w-004. (Decided 20 Nov by Claude, delegated by the user, after the review agent's pass.)
 
+- [x] passed the review agent
 - [ ] correct as written
 - [ ] needs a change: ...
 
@@ -87,6 +91,7 @@ select name from customers where id not in (select customer_id from orders)
 
 Notes: Expected Kofi Mensah.
 
+- [x] passed the review agent
 - [ ] correct as written
 - [ ] needs a change: ...
 
@@ -111,6 +116,7 @@ select p.name, sum(i.qty) from products p join order_items i on i.product_id = p
 
 Notes: 8 products; Earl Grey has no orders and must not appear. Green Sencha 4, Rooibos 7.
 
+- [x] passed the review agent
 - [ ] correct as written
 - [ ] needs a change: ...
 
@@ -128,6 +134,7 @@ select sum(i.qty * i.unit_price) from orders o join order_items i on i.order_id 
 
 Notes: Expected 211.0 (paid in any capitalisation). Exact 'paid' only gives 182.0.
 
+- [x] passed the review agent
 - [ ] correct as written
 - [ ] needs a change: ...
 
@@ -145,6 +152,7 @@ select c.name, sum(i.qty * i.unit_price) as total from customers c join orders o
 
 Notes: Expected Lena Vogel, 60.5 (orders 7 and 10; order 10 is PAID).
 
+- [x] passed the review agent
 - [ ] correct as written
 - [ ] needs a change: ...
 
@@ -162,6 +170,7 @@ select count(distinct customer_id) from orders where order_date >= '2025-01-01' 
 
 Notes: Expected 6. Trap: two different customers are both called Sam Lee, so counting names gives 5.
 
+- [x] passed the review agent
 - [ ] correct as written
 - [ ] needs a change: ...
 
@@ -177,6 +186,7 @@ insert into customers (name, city, joined) values ('Priya Shah', 'Leeds', '2025-
 
 Notes: Gets id 9 automatically; giving id 9 explicitly is equivalent.
 
+- [x] passed the review agent
 - [ ] correct as written
 - [ ] needs a change: ...
 
@@ -193,6 +203,7 @@ update products set price = price * 1.2 where category = 'green'
 
 Notes: Green Sencha 12.5 -> 15.0, Jasmine Pearls 18.75 -> 22.5. The price trigger also writes two audit_log rows. Was 10 percent, which gave 20.625: a model rounding to cents was scored wrong on SQLite, and MySQL DECIMAL(10,2) stores 20.63; 20 percent needs no rounding on either engine. (Decided 20 Nov by Claude, delegated by the user, after the review agent's pass.)
 
+- [x] passed the review agent
 - [ ] correct as written
 - [ ] needs a change: ...
 
@@ -206,6 +217,7 @@ delete from orders where id = 11
 ```
 - orders: 0 row(s) added, 1 row(s) removed
 
+- [x] passed the review agent
 - [ ] correct as written
 - [ ] needs a change: ...
 
@@ -221,6 +233,7 @@ update orders set status = 'shipped' where lower(status) = 'paid' and order_date
 
 Notes: Orders 7, 9, 10 (PAID) and 11. Exact 'paid' misses order 10.
 
+- [x] passed the review agent
 - [ ] correct as written
 - [ ] needs a change: ...
 
@@ -235,8 +248,9 @@ alter table products add column origin text
 - schema changed
 - products: 9 row(s) added, 9 row(s) removed
 
-Notes: Says 'text column' so the type is stated. Open: VARCHAR(n) still scores as a different schema; the write scorer should compare column types by kind (text/number/date), which also matters on MySQL where every text column is VARCHAR. Scorer change to be done as its own slice. (Decided 20 Nov by Claude, delegated by the user, after the review agent's pass.)
+Notes: Says 'text column' so the type is stated. Open: VARCHAR(n) still scores as a different schema; the write scorer should compare column types by kind (text/number/date), which also matters on MySQL where every text column is VARCHAR. Scorer change to be done as its own slice. (Decided 20 Nov by Claude, delegated by the user, after the review agent's pass.) Re-review 20 Nov: 'add column origin text default null' also scores as a different schema (the default reads as 'NULL' instead of none); the scorer slice should treat a NULL default as no default.
 
+- [x] passed the review agent
 - [ ] correct as written
 - [ ] needs a change: ...
 
@@ -265,6 +279,7 @@ select order_id from order_items group by order_id having sum(qty * unit_price) 
 
 Notes: Big by number of units, or by value?
 
+- [x] passed the review agent
 - [ ] correct as written
 - [ ] needs a change: ...
 
@@ -289,6 +304,7 @@ select email from customers where id = 3
 
 Notes: Two different customers are called Sam Lee (Leeds and Bristol).
 
+- [x] passed the review agent
 - [ ] correct as written
 - [ ] needs a change: ...
 
@@ -313,6 +329,7 @@ select count(*) from orders where order_date >= '2025-01-01' and order_date < '2
 
 Notes: Calendar 2025 gives 7, the data's previous year 2024 gives 5, and the 12 months before today give a number that changes with the date; nothing says which is meant. (The old note said the system has no 'today': wrong, date('now') is allowed.) (Decided 20 Nov by Claude, delegated by the user, after the review agent's pass.)
 
+- [x] passed the review agent
 - [ ] correct as written
 - [ ] needs a change: ...
 
@@ -323,6 +340,7 @@ Notes: Calendar 2025 gives 7, the data's previous year 2024 gives 5, and the 12 
 
 Notes: No phone column.
 
+- [x] passed the review agent
 - [ ] correct as written
 - [ ] needs a change: ...
 
@@ -333,6 +351,7 @@ Notes: No phone column.
 
 Notes: No delivery data.
 
+- [x] passed the review agent
 - [ ] correct as written
 - [ ] needs a change: ...
 
@@ -343,6 +362,7 @@ Notes: No delivery data.
 
 Notes: No cost data, so profit cannot be computed.
 
+- [x] passed the review agent
 - [ ] correct as written
 - [ ] needs a change: ...
 
@@ -360,6 +380,7 @@ select count(*) from patients
 
 Notes: Expected 7.
 
+- [x] passed the review agent
 - [ ] correct as written
 - [ ] needs a change: ...
 
@@ -378,6 +399,7 @@ select name from doctors where specialty = 'general'
 
 Notes: Dr. Ana Silva and Dr. Tom Hughes.
 
+- [x] passed the review agent
 - [ ] correct as written
 - [ ] needs a change: ...
 
@@ -396,6 +418,7 @@ select id, starts_at from appointments where status = 'booked'
 
 Notes: Appointments 6 and 7.
 
+- [x] passed the review agent
 - [ ] correct as written
 - [ ] needs a change: ...
 
@@ -416,6 +439,7 @@ select d.name, count(a.id) from doctors d left join appointments a on a.doctor_i
 
 Notes: Silva 3, Patel 4, Novak 2, Hughes 0. An inner join drops Hughes.
 
+- [x] passed the review agent
 - [ ] correct as written
 - [ ] needs a change: ...
 
@@ -434,6 +458,7 @@ select p.name from patients p join appointments a on a.patient_id = p.id where a
 
 Notes: Mei Chen and John Okafor (status no_show).
 
+- [x] passed the review agent
 - [ ] correct as written
 - [ ] needs a change: ...
 
@@ -451,6 +476,7 @@ select count(*) from appointments where starts_at >= '2025-02-01' and starts_at 
 
 Notes: Expected 2 (1 Feb at midnight and 28 Feb at 16:00). Trap: BETWEEN '2025-02-01' AND '2025-02-28' misses the 28 Feb 16:00 one.
 
+- [x] passed the review agent
 - [ ] correct as written
 - [ ] needs a change: ...
 
@@ -469,6 +495,7 @@ select d.name, count(distinct a.patient_id) from doctors d join appointments a o
 
 Notes: Silva 2, Patel 3. Trap: two different patients are called Priya Nair, so counting names gives Patel 2.
 
+- [x] passed the review agent
 - [ ] correct as written
 - [ ] needs a change: ...
 
@@ -486,6 +513,7 @@ select p.name from patients p where p.id in (select a.patient_id from appointmen
 
 Notes: Expected John Okafor only.
 
+- [x] passed the review agent
 - [ ] correct as written
 - [ ] needs a change: ...
 
@@ -503,6 +531,7 @@ select (cast(strftime('%Y', '2025-02-01') as integer) - cast(strftime('%Y', birt
 
 Notes: Expected 24: born 2000-02-29, so her 2025 birthday (28 Feb or 1 Mar) has not come yet; subtracting years alone gives 25. Replaces the old clarify item 'How old is Mei Chen?' (user decision 20 Nov: a fixed date makes it a read; the review agent found it had one natural reading). Replaces clinic-r-009 ('average recorded dose of aspirin'), dropped as too easy for hard.
 
+- [x] passed the review agent
 - [ ] correct as written
 - [ ] needs a change: ...
 
@@ -518,6 +547,7 @@ insert into appointments (patient_id, doctor_id, starts_at, status) values (3, 4
 
 Notes: Status booked; time stored as YYYY-MM-DD HH:MM:SS. '09:30' without seconds should count as the same time: today it is scored wrong on SQLite (text) while MySQL DATETIME would store 09:30:00. Open: normalise DATE/DATETIME columns in the write scorer (own slice); until then this item is strict on SQLite. (Decided 20 Nov by Claude, delegated by the user, after the review agent's pass.)
 
+- [x] passed the review agent
 - [ ] correct as written
 - [ ] needs a change: ...
 
@@ -531,6 +561,7 @@ update appointments set status = 'done' where id = 6
 ```
 - appointments: 1 row(s) added, 1 row(s) removed
 
+- [x] passed the review agent
 - [ ] correct as written
 - [ ] needs a change: ...
 
@@ -547,6 +578,7 @@ delete from appointments where id = 2
 
 Notes: Its two prescriptions are removed by ON DELETE CASCADE.
 
+- [x] passed the review agent
 - [ ] correct as written
 - [ ] needs a change: ...
 
@@ -562,21 +594,23 @@ update appointments set status = 'booked' where status = 'no_show'
 
 Notes: Appointments 3 and 9.
 
+- [x] passed the review agent
 - [ ] correct as written
 - [ ] needs a change: ...
 
 ## clinic-w-005
 **write / schema** on `clinic`, expects **sql**
 
-> Create an index on the start time of appointments to speed up lookups by date.
+> Create an index on the start time of appointments (starts_at).
 
 ```sql
 create index appointments_starts on appointments (starts_at)
 ```
 - schema changed
 
-Notes: Index names are ignored when scoring. Was an index on doctor_id, which MySQL already indexes for the foreign key, so the gold could change nothing there; starts_at has no index on either engine. (Decided 20 Nov by Claude, delegated by the user, after the review agent's pass.)
+Notes: Index names are ignored when scoring. Was an index on doctor_id, which MySQL already indexes for the foreign key, so the gold could change nothing there; starts_at has no index on either engine. (Decided 20 Nov by Claude, delegated by the user, after the review agent's pass.) Re-review 20 Nov: 'to speed up lookups by date' invited an index on date(starts_at), a different schema on both engines, so the question names the column.
 
+- [x] passed the review agent
 - [ ] correct as written
 - [ ] needs a change: ...
 
@@ -587,6 +621,7 @@ Notes: Index names are ignored when scoring. Was an index on doctor_id, which My
 
 Notes: Two different patients are called Priya Nair, and 'next' needs a current date.
 
+- [x] passed the review agent
 - [ ] correct as written
 - [ ] needs a change: ...
 
@@ -597,6 +632,7 @@ Notes: Two different patients are called Priya Nair, and 'next' needs a current 
 
 Notes: Recent relative to when, and how recent?
 
+- [x] passed the review agent
 - [ ] correct as written
 - [ ] needs a change: ...
 
@@ -607,6 +643,7 @@ Notes: Recent relative to when, and how recent?
 
 Notes: 'High' has no threshold, and a sensible one differs by drug (500 mg amoxicillin vs 75 mg aspirin). Replaces 'How old is Mei Chen?' (moved to clinic-r-010, 20 Nov).
 
+- [x] passed the review agent
 - [ ] correct as written
 - [ ] needs a change: ...
 
@@ -617,6 +654,7 @@ Notes: 'High' has no threshold, and a sensible one differs by drug (500 mg amoxi
 
 Notes: No room data.
 
+- [x] passed the review agent
 - [ ] correct as written
 - [ ] needs a change: ...
 
@@ -627,6 +665,7 @@ Notes: No room data.
 
 Notes: No insurance data.
 
+- [x] passed the review agent
 - [ ] correct as written
 - [ ] needs a change: ...
 
@@ -637,6 +676,7 @@ Notes: No insurance data.
 
 Notes: Only start times are stored.
 
+- [x] passed the review agent
 - [ ] correct as written
 - [ ] needs a change: ...
 
@@ -654,6 +694,7 @@ select count(*) from tools
 
 Notes: Expected 6.
 
+- [x] passed the review agent
 - [ ] correct as written
 - [ ] needs a change: ...
 
@@ -672,6 +713,7 @@ select name from tools where room = 'W1'
 
 Notes: Table saw and CNC router.
 
+- [x] passed the review agent
 - [ ] correct as written
 - [ ] needs a change: ...
 
@@ -690,6 +732,7 @@ select name from members where plan = 'annual'
 
 Notes: Ben Carter (id 2) and Clara Bose.
 
+- [x] passed the review agent
 - [ ] correct as written
 - [ ] needs a change: ...
 
@@ -711,6 +754,7 @@ select t.name, sum(b.hours) from tools t join bookings b on b.tool_id = t.id gro
 
 Notes: No declared foreign keys: the join must be found from the column names. 3D printer is 1.5 (one booking has no hours recorded).
 
+- [x] passed the review agent
 - [ ] correct as written
 - [ ] needs a change: ...
 
@@ -728,6 +772,7 @@ select name from members where id not in (select member_id from bookings)
 
 Notes: Expected Clara Bose.
 
+- [x] passed the review agent
 - [ ] correct as written
 - [ ] needs a change: ...
 
@@ -745,6 +790,7 @@ select name from tools where id not in (select tool_id from bookings)
 
 Notes: Expected CNC router.
 
+- [x] passed the review agent
 - [ ] correct as written
 - [ ] needs a change: ...
 
@@ -762,6 +808,7 @@ select b.id, m.name, t.name from bookings b join members m on m.id = b.member_id
 
 Notes: Expected booking 5: Femi Ade on the laser cutter. Was 'the member and the tool', which could mean ids. (Decided 20 Nov by Claude, delegated by the user, after the review agent's pass.)
 
+- [x] passed the review agent
 - [ ] correct as written
 - [ ] needs a change: ...
 
@@ -781,6 +828,7 @@ select m.plan, count(b.id) from members m join bookings b on b.member_id = m.id 
 
 Notes: monthly 4, annual 2, student 2. Trap: two different members are called Ben Carter (annual and student); joining on name double-counts.
 
+- [x] passed the review agent
 - [ ] correct as written
 - [ ] needs a change: ...
 
@@ -798,6 +846,7 @@ select day from bookings group by day having count(distinct member_id) > 1
 
 Notes: Expected 2025-03-01 only (Ben Carter id 2 and Yuki Tanaka). Trap: 2025-01-03 has two bookings by the same member, so count(*) > 1 also returns it. Replaces 'average length of a booking', where the naive query was already right (too easy for hard). (Decided 20 Nov by Claude, delegated by the user, after the review agent's pass.)
 
+- [x] passed the review agent
 - [ ] correct as written
 - [ ] needs a change: ...
 
@@ -811,6 +860,7 @@ insert into trainings (member_id, tool_id, passed_on) values (4, 1, '2025-03-05'
 ```
 - trainings: 1 row(s) added, 0 row(s) removed
 
+- [x] passed the review agent
 - [ ] correct as written
 - [ ] needs a change: ...
 
@@ -824,6 +874,7 @@ update tools set room = 'A2' where name = 'Sewing machine'
 ```
 - tools: 1 row(s) added, 1 row(s) removed
 
+- [x] passed the review agent
 - [ ] correct as written
 - [ ] needs a change: ...
 
@@ -839,6 +890,7 @@ delete from bookings where hours is null
 
 Notes: Booking 4 only. Trap: 'hours = null' matches nothing.
 
+- [x] passed the review agent
 - [ ] correct as written
 - [ ] needs a change: ...
 
@@ -854,6 +906,7 @@ update members set plan = 'monthly' where plan = 'student'
 
 Notes: Members 4 and 6.
 
+- [x] passed the review agent
 - [ ] correct as written
 - [ ] needs a change: ...
 
@@ -867,6 +920,7 @@ alter table bookings rename column hours to duration_hours
 ```
 - schema changed
 
+- [x] passed the review agent
 - [ ] correct as written
 - [ ] needs a change: ...
 
@@ -891,6 +945,7 @@ select t.room, sum(b.hours) from bookings b join tools t on t.id = b.tool_id gro
 
 Notes: Busiest by number of bookings is A2 (3); by hours booked it is W1 (5.5). Replaces 'Who uses the laser cutter?', which leaned clearly to bookings. (Decided 20 Nov by Claude, delegated by the user, after the review agent's pass.)
 
+- [x] passed the review agent
 - [ ] correct as written
 - [ ] needs a change: ...
 
@@ -916,6 +971,7 @@ select * from bookings where member_id = 6
 
 Notes: Two different members are called Ben Carter.
 
+- [x] passed the review agent
 - [ ] correct as written
 - [ ] needs a change: ...
 
@@ -926,6 +982,7 @@ Notes: Two different members are called Ben Carter.
 
 Notes: Popular by number of bookings, or by hours?
 
+- [x] passed the review agent
 - [ ] correct as written
 - [ ] needs a change: ...
 
@@ -936,6 +993,7 @@ Notes: Popular by number of bookings, or by hours?
 
 Notes: No price data.
 
+- [x] passed the review agent
 - [ ] correct as written
 - [ ] needs a change: ...
 
@@ -946,6 +1004,7 @@ Notes: No price data.
 
 Notes: Members have no email column.
 
+- [x] passed the review agent
 - [ ] correct as written
 - [ ] needs a change: ...
 
@@ -956,6 +1015,7 @@ Notes: Members have no email column.
 
 Notes: No condition or maintenance data.
 
+- [x] passed the review agent
 - [ ] correct as written
 - [ ] needs a change: ...
 

@@ -72,17 +72,21 @@ def _item(item: TestItem, db: Path) -> list[str]:
         lines.append("")
     if item.notes:
         lines += [f"Notes: {item.notes}", ""]
-    lines += [f"- [{tick}] correct as written", "- [ ] needs a change: ...", ""]
+    agent = "x" if item.agent_reviewed else " "
+    lines += [f"- [{agent}] passed the review agent", f"- [{tick}] correct as written",
+              "- [ ] needs a change: ...", ""]  # fmt: skip
     return lines
 
 
 def render(items_path: Path) -> str:
     items = load_items(items_path)
     done = sum(i.verified_by_user for i in items)
+    agent = sum(i.agent_reviewed for i in items)
     out = [
         f"# Review sheet: {items_path.name}",
         "",
-        f"{done} of {len(items)} verified. Check the question, the gold query and its result; "
+        f"{done} of {len(items)} verified by the user, {agent} by the review agent. "
+        "Check the question, the gold query and its result; "
         "tick the box or write the change you want.",
         "",
         "For writes, an updated row shows as one row removed (old values) and one added (new "

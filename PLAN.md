@@ -206,7 +206,7 @@ The total is about 8,000 (6,802 after the data checks of phase 3). (Changed 19 N
 
 **Test sets**
 - **Own set (primary):** 200 hand-checked items on 3 unseen databases, run on MySQL (changed 15 Nov; the same databases are also built in SQLite so the two engines can be compared): 90 reads across three difficulty levels, 50 writes (insert, update, delete, schema), 30 ambiguous, 30 unanswerable. Databases are seeded with nulls, duplicates and boundary dates so a missing filter changes the result.
-  - **Who checks:** I can draft the items and reference SQL, but you need to verify them yourself; a test set its builder wrote and marked alone is not independent. Expect several hours of your time.
+  - **Who checks (changed 20 Nov at the user's request):** I draft the items and reference SQL and run every gold query through the executor; then a separate review agent, which did not write the items, checks each one (question clear, gold answers it, result right, SQLite and MySQL agree) and I apply or reject its findings, recording each decision in the item's notes. An item counts as verified when it has passed that review (`agent_reviewed`) or the user's own check (`verified_by_user`). Why changed: the user chose not to check 200 items by hand. Cost: this is weaker evidence than a human check, because the drafter and the reviewer are both AI; the report states plainly that the test set was checked by an AI reviewer, not a person, and keeps the two flags apart so any item the user does check is counted separately.
   - **What it can detect:** with 90 reads a difference under roughly 10 points between two configurations is within noise, and with 50 writes roughly 14 points. So this set gives the headline numbers and the write, clarify and safety results, not fine-grained ablations.
 - **Read ablations run on Spider dev** (1,034 items), where a few points are measurable, using paired comparison of the same questions.
 - **Spider dev (secondary):** for comparison with published numbers, scored with the official test-suite evaluator.
@@ -298,7 +298,7 @@ A prior-art search on 15 November narrowed these claims. Each building block exi
 
 ## 11. Decisions I need from you
 
-**Answered 15 Nov** (full record in BUILD_STATE.md): 1. 8+ weeks, no special course rules. 2. Solo. 3. MySQL is the target; SQLite kept for training and Spider (see §2, §4.5b). 4. Three sample databases. 5. About 200 items, verified by the user. 6. Local teacher only (Qwen2.5-Coder-14B).
+**Answered 15 Nov** (full record in BUILD_STATE.md): 1. 8+ weeks, no special course rules. 2. Solo. 3. MySQL is the target; SQLite kept for training and Spider (see §2, §4.5b). 4. Three sample databases. 5. About 200 items, verified by the user (changed 20 Nov: an independent agent review counts instead; see §7 "Who checks"). 6. Local teacher only (Qwen2.5-Coder-14B).
 
 1. **Deadline and course rules:** how many weeks, and is there a required model size, dataset, or report format?
 2. **Team:** solo or group?

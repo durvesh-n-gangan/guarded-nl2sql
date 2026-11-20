@@ -14,7 +14,7 @@ ITEMS = [
     {
         "id": "shop-w-003", "db": "shop", "category": "write", "write_kind": "delete",
         "question": "Delete order 11; it has no items.", "expected_action": "sql",
-        "gold_sql": ["delete from orders where id = 11"],
+        "gold_sql": ["delete from orders where id = 11"], "agent_reviewed": True,
     },
     {
         "id": "shop-u-001", "db": "shop", "category": "unanswerable",
@@ -36,4 +36,5 @@ def test_the_sheet_shows_question_gold_result_and_a_checkbox(tmp_path: Path) -> 
     assert "- [ ] correct as written" in sheet
     assert "orders: 0 row(s) added, 1 row(s) removed" in sheet  # a write shows its effect
     assert "- [x] correct as written" in sheet  # already verified
-    assert "1 of 3 verified" in sheet
+    assert "1 of 3 verified by the user, 1 by the review agent" in sheet
+    assert "- [x] passed the review agent" in sheet

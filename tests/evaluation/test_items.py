@@ -69,6 +69,7 @@ def test_loads_every_category_with_defaults(tmp_path: Path) -> None:
         order_matters=False,
         notes="",
         verified_by_user=False,
+        agent_reviewed=False,
     )
     assert items[1].write_kind == "update"
 
@@ -103,6 +104,7 @@ def _bad(tmp_path: Path, item: dict[str, object]) -> str:
         ({"surprise": 1}, "unknown field"),
         ({"gold_dialect": "oracle"}, "gold_dialect"),
         ({"order_matters": "yes"}, "order_matters"),
+        ({"agent_reviewed": "yes"}, "agent_reviewed"),
     ],
 )
 def test_invalid_read_items_are_rejected_with_the_line_number(
@@ -211,3 +213,12 @@ def test_mysql_dialect_gold_is_parsed_as_mysql(tmp_path: Path) -> None:
     mysql_item = {**READ, "gold_dialect": "mysql", "gold_sql": ["select `name` from customers"]}
     (loaded,) = load_items(write_jsonl(tmp_path / "m.jsonl", [mysql_item]))
     assert loaded.gold_dialect == "mysql"
+
+
+def test_agent_review_is_recorded_apart_from_the_users_check(tmp_path: Path) -> None:
+    """PLAN §7 (changed 20 Nov): an independent agent review counts as verification, but is
+    kept apart from the user's own check so the report can count each."""
+    reviewed = {**READ, "agent_reviewed": True}
+    (loaded,) = load_items(write_jsonl(tmp_path / "s.jsonl", [reviewed]))
+    assert loaded.agent_reviewed is True
+    assert loaded.verified_by_user is False

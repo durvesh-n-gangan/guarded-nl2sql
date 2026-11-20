@@ -15,6 +15,9 @@ Fields
 - order_matters: compare result rows in order (default false: compared as a multiset)
 - notes: free text for the person checking the item
 - verified_by_user: set to true only by the user after checking the item by hand
+- agent_reviewed: set to true once an independent review agent has checked the item and its
+  findings are resolved (PLAN.md §7, changed 20 Nov: this counts as verification, but is kept
+  apart from verified_by_user so the report can say who checked what)
 
 Lines that are blank or start with "//" are skipped. Any other problem stops the load and
 names the line: a half-loaded test set would make every number built on it wrong.
@@ -47,7 +50,7 @@ _EXPECTED: dict[str, str] = {
 }
 _FIELDS = {
     "id", "db", "category", "difficulty", "write_kind", "question", "expected_action",
-    "gold_sql", "gold_dialect", "order_matters", "notes", "verified_by_user",
+    "gold_sql", "gold_dialect", "order_matters", "notes", "verified_by_user", "agent_reviewed",
 }  # fmt: skip
 _READ_ROOTS = (exp.Select, exp.Union, exp.Intersect, exp.Except)
 _WRITE_ROOTS: dict[str, tuple[type[exp.Expr], ...]] = {
@@ -78,6 +81,7 @@ class TestItem:
     order_matters: bool = False
     notes: str = ""
     verified_by_user: bool = False
+    agent_reviewed: bool = False
 
 
 def _statement_kind(sql: str, dialect: str) -> tuple[str, exp.Expr]:
@@ -197,6 +201,7 @@ def _parse_item(raw: dict[str, object]) -> TestItem:
         order_matters=order_matters,
         notes=_str(raw, "notes", required=False),
         verified_by_user=_bool(raw, "verified_by_user"),
+        agent_reviewed=_bool(raw, "agent_reviewed"),
     )
 
 

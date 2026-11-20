@@ -339,7 +339,9 @@ def stage_final() -> dict[str, object]:
             "own_items": {"path": "eval/items/own_v1.jsonl", "sha256": sha256_file(own_path),
                           "count": len(own_items),
                           "verified_by_user": sum(bool(getattr(i, "verified_by_user", False))
-                                                  for i in own_items)},
+                                                  for i in own_items),
+                          "agent_reviewed": sum(bool(getattr(i, "agent_reviewed", False))
+                                                for i in own_items)},
             "sample_dbs": sha256_file(Path(sample_dbs.__file__)),
         },
         # Provenance of the generated parts: code state and teacher of each upstream stage.
@@ -356,7 +358,9 @@ def stage_final() -> dict[str, object]:
         "val_dbs": sorted({e.db_id for e in val})[:50],
     }  # fmt: skip
     write_stage(FINAL, "val", val, [], sources, {"part": "validation"}, DATA)
-    return write_stage(FINAL, "train", train, corrected_out + dup_dropped + leaks + failed, sources, extra, DATA)
+    return write_stage(
+        FINAL, "train", train, corrected_out + dup_dropped + leaks + failed, sources, extra, DATA
+    )
 
 
 def _stats(path: Path) -> dict[str, object]:
