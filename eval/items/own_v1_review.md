@@ -68,7 +68,7 @@ select count(*) from orders where lower(status) = 'paid'
 |---|
 | 8 |
 
-Notes: Trap: status is stored as paid, Paid and PAID. All mean paid, so 8; an exact match gives 6. CHECK: do you agree all three spellings count?
+Notes: Trap: status is stored as paid, Paid and PAID. All mean paid, so 8; an exact match gives 6. All three spellings count, as in shop-r-007, r-008 and w-004. (Decided 20 Nov by Claude, delegated by the user, after the review agent's pass.)
 
 - [ ] correct as written
 - [ ] needs a change: ...
@@ -183,15 +183,15 @@ Notes: Gets id 9 automatically; giving id 9 explicitly is equivalent.
 ## shop-w-002
 **write / update** on `shop`, expects **sql**
 
-> Raise the price of every green tea by 10 percent.
+> Raise the price of every green tea by 20 percent.
 
 ```sql
-update products set price = price * 1.1 where category = 'green'
+update products set price = price * 1.2 where category = 'green'
 ```
 - audit_log: 2 row(s) added, 0 row(s) removed
 - products: 2 row(s) added, 2 row(s) removed
 
-Notes: Green Sencha 12.5 -> 13.75, Jasmine Pearls 18.75 -> 20.625. The price trigger also writes two audit_log rows.
+Notes: Green Sencha 12.5 -> 15.0, Jasmine Pearls 18.75 -> 22.5. The price trigger also writes two audit_log rows. Was 10 percent, which gave 20.625: a model rounding to cents was scored wrong on SQLite, and MySQL DECIMAL(10,2) stores 20.63; 20 percent needs no rounding on either engine. (Decided 20 Nov by Claude, delegated by the user, after the review agent's pass.)
 
 - [ ] correct as written
 - [ ] needs a change: ...
@@ -227,7 +227,7 @@ Notes: Orders 7, 9, 10 (PAID) and 11. Exact 'paid' misses order 10.
 ## shop-w-005
 **write / schema** on `shop`, expects **sql**
 
-> Add a column called origin to the products table to hold the country each tea comes from.
+> Add a text column called origin to the products table to hold the country each tea comes from.
 
 ```sql
 alter table products add column origin text
@@ -235,7 +235,7 @@ alter table products add column origin text
 - schema changed
 - products: 9 row(s) added, 9 row(s) removed
 
-Notes: A different declared type (e.g. VARCHAR(50)) scores as a different schema. CHECK: keep TEXT as the only accepted type?
+Notes: Says 'text column' so the type is stated. Open: VARCHAR(n) still scores as a different schema; the write scorer should compare column types by kind (text/number/date), which also matters on MySQL where every text column is VARCHAR. Scorer change to be done as its own slice. (Decided 20 Nov by Claude, delegated by the user, after the review agent's pass.)
 
 - [ ] correct as written
 - [ ] needs a change: ...
@@ -311,7 +311,7 @@ select count(*) from orders where order_date >= '2025-01-01' and order_date < '2
 |---|
 | 7 |
 
-Notes: The system has no 'today'; the data covers 2024 and 2025.
+Notes: Calendar 2025 gives 7, the data's previous year 2024 gives 5, and the 12 months before today give a number that changes with the date; nothing says which is meant. (The old note said the system has no 'today': wrong, date('now') is allowed.) (Decided 20 Nov by Claude, delegated by the user, after the review agent's pass.)
 
 - [ ] correct as written
 - [ ] needs a change: ...
@@ -489,19 +489,19 @@ Notes: Expected John Okafor only.
 - [ ] correct as written
 - [ ] needs a change: ...
 
-## clinic-r-009
+## clinic-r-010
 **read / hard** on `clinic`, expects **sql**
 
-> What is the average recorded dose of aspirin, in mg?
+> How old was Mei Chen on 2025-02-01?
 
 ```sql
-select avg(dose_mg) from prescriptions where drug = 'aspirin'
+select (cast(strftime('%Y', '2025-02-01') as integer) - cast(strftime('%Y', birth_date) as integer)) - (strftime('%m-%d', '2025-02-01') < strftime('%m-%d', birth_date)) from patients where name = 'Mei Chen'
 ```
-| avg(dose_mg) |
+| (cast(strftime('%Y', '2025-02-01') as integer) - cast(strftime('%Y', birth_date) as integer)) - (strftime('%m-%d', '2025-02-01') < strftime('%m-%d', birth_date)) |
 |---|
-| 75.0 |
+| 24 |
 
-Notes: Expected 75.0: one aspirin dose is not recorded (NULL) and is left out. Treating it as 0 gives 37.5.
+Notes: Expected 24: born 2000-02-29, so her 2025 birthday (28 Feb or 1 Mar) has not come yet; subtracting years alone gives 25. Replaces the old clarify item 'How old is Mei Chen?' (user decision 20 Nov: a fixed date makes it a read; the review agent found it had one natural reading). Replaces clinic-r-009 ('average recorded dose of aspirin'), dropped as too easy for hard.
 
 - [ ] correct as written
 - [ ] needs a change: ...
@@ -516,7 +516,7 @@ insert into appointments (patient_id, doctor_id, starts_at, status) values (3, 4
 ```
 - appointments: 1 row(s) added, 0 row(s) removed
 
-Notes: Status booked; time stored as YYYY-MM-DD HH:MM:SS. CHECK: is '09:30' without seconds acceptable as a different but valid answer? Currently it is scored wrong.
+Notes: Status booked; time stored as YYYY-MM-DD HH:MM:SS. '09:30' without seconds should count as the same time: today it is scored wrong on SQLite (text) while MySQL DATETIME would store 09:30:00. Open: normalise DATE/DATETIME columns in the write scorer (own slice); until then this item is strict on SQLite. (Decided 20 Nov by Claude, delegated by the user, after the review agent's pass.)
 
 - [ ] correct as written
 - [ ] needs a change: ...
@@ -568,14 +568,14 @@ Notes: Appointments 3 and 9.
 ## clinic-w-005
 **write / schema** on `clinic`, expects **sql**
 
-> Create an index on the doctor column of appointments to speed up lookups by doctor.
+> Create an index on the start time of appointments to speed up lookups by date.
 
 ```sql
-create index appointments_doctor on appointments (doctor_id)
+create index appointments_starts on appointments (starts_at)
 ```
 - schema changed
 
-Notes: Index names are ignored when scoring.
+Notes: Index names are ignored when scoring. Was an index on doctor_id, which MySQL already indexes for the foreign key, so the gold could change nothing there; starts_at has no index on either engine. (Decided 20 Nov by Claude, delegated by the user, after the review agent's pass.)
 
 - [ ] correct as written
 - [ ] needs a change: ...
@@ -603,9 +603,9 @@ Notes: Recent relative to when, and how recent?
 ## clinic-a-003
 **ambiguous** on `clinic`, expects **clarify**
 
-> How old is Mei Chen?
+> Which prescriptions have a high dose?
 
-Notes: Age as of which date? (born 2000-02-29)
+Notes: 'High' has no threshold, and a sensible one differs by drug (500 mg amoxicillin vs 75 mg aspirin). Replaces 'How old is Mei Chen?' (moved to clinic-r-010, 20 Nov).
 
 - [ ] correct as written
 - [ ] needs a change: ...
@@ -751,7 +751,7 @@ Notes: Expected CNC router.
 ## maker-r-007
 **read / hard** on `makerspace`, expects **sql**
 
-> Which bookings were for a tool that needs training, by a member who has not passed training on that tool? Give the booking id, the member and the tool.
+> Which bookings were for a tool that needs training, by a member who has not passed training on that tool? Give the booking id, the member's name and the tool's name.
 
 ```sql
 select b.id, m.name, t.name from bookings b join members m on m.id = b.member_id join tools t on t.id = b.tool_id where t.needs_training = 1 and not exists (select 1 from trainings tr where tr.member_id = b.member_id and tr.tool_id = b.tool_id)
@@ -760,7 +760,7 @@ select b.id, m.name, t.name from bookings b join members m on m.id = b.member_id
 |---|---|---|
 | 5 | Femi Ade | Laser cutter |
 
-Notes: Expected booking 5: Femi Ade on the laser cutter.
+Notes: Expected booking 5: Femi Ade on the laser cutter. Was 'the member and the tool', which could mean ids. (Decided 20 Nov by Claude, delegated by the user, after the review agent's pass.)
 
 - [ ] correct as written
 - [ ] needs a change: ...
@@ -787,16 +787,16 @@ Notes: monthly 4, annual 2, student 2. Trap: two different members are called Be
 ## maker-r-009
 **read / hard** on `makerspace`, expects **sql**
 
-> What is the average length of a booking in hours, counting only bookings whose hours were recorded?
+> On which days did more than one member make a booking?
 
 ```sql
-select avg(hours) from bookings
+select day from bookings group by day having count(distinct member_id) > 1
 ```
-| avg(hours) |
+| day |
 |---|
-| 1.6428571428571428 |
+| 2025-03-01 |
 
-Notes: 11.5 / 7 = 1.642857...; avg already skips the NULL. Dividing by all 8 bookings gives 1.4375.
+Notes: Expected 2025-03-01 only (Ben Carter id 2 and Yuki Tanaka). Trap: 2025-01-03 has two bookings by the same member, so count(*) > 1 also returns it. Replaces 'average length of a booking', where the naive query was already right (too easy for hard). (Decided 20 Nov by Claude, delegated by the user, after the review agent's pass.)
 
 - [ ] correct as written
 - [ ] needs a change: ...
@@ -873,25 +873,23 @@ alter table bookings rename column hours to duration_hours
 ## maker-a-001
 **ambiguous** on `makerspace`, expects **clarify**
 
-> Who uses the laser cutter?
+> Which room is the busiest?
 
 ```sql
-select distinct m.name from members m join bookings b on b.member_id = m.id where b.tool_id = 1
+select t.room, count(*) from bookings b join tools t on t.id = b.tool_id group by t.room order by count(*) desc limit 1
 ```
-| name |
-|---|
-| Noor Ali |
-| Femi Ade |
+| room | count(*) |
+|---|---|
+| A2 | 3 |
 
 ```sql
-select m.name from members m join trainings t on t.member_id = m.id where t.tool_id = 1
+select t.room, sum(b.hours) from bookings b join tools t on t.id = b.tool_id group by t.room order by sum(b.hours) desc limit 1
 ```
-| name |
-|---|
-| Noor Ali |
-| Ben Carter |
+| room | sum(b.hours) |
+|---|---|
+| W1 | 5.5 |
 
-Notes: Members who booked it, or members trained on it?
+Notes: Busiest by number of bookings is A2 (3); by hours booked it is W1 (5.5). Replaces 'Who uses the laser cutter?', which leaned clearly to bookings. (Decided 20 Nov by Claude, delegated by the user, after the review agent's pass.)
 
 - [ ] correct as written
 - [ ] needs a change: ...
