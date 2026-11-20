@@ -148,6 +148,12 @@ def _check(env: dict[str, str], database: str, sql: str) -> tuple[_Schema, gate.
         raise MySQLRefused(exc.reason) from exc
 
 
+def classify_mysql(env: dict[str, str], database: str, sql: str) -> gate.GateDecision:
+    """The gate's decision for ``sql`` against ``database``'s live schema, or MySQLRefused.
+    Runs nothing; the caller picks the path (read, row dry run, schema preview) from it."""
+    return _check(env, database, sql)[1]
+
+
 def run_read_mysql(
     env: dict[str, str], database: str, sql: str, *, max_rows: int = 1000, timeout_s: float = 5.0
 ) -> ReadResult:

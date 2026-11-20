@@ -468,7 +468,7 @@ def test_every_gold_query_in_the_own_test_set_passes_the_gate() -> None:
     from pathlib import Path
 
     from nl2sql import sample_dbs
-    from nl2sql.evaluation.items import load_items
+    from nl2sql.evaluation.items import gold_for, load_items
 
     items = load_items(Path(__file__).resolve().parents[1] / "eval/items/own_v1.jsonl")
     for item in items:
@@ -477,8 +477,10 @@ def test_every_gold_query_in_the_own_test_set_passes_the_gate() -> None:
             tables=frozenset(t.name for t in spec.tables),
             keys={t.name: t.primary_key for t in spec.tables},
         )
-        for sql in item.gold_sql:
-            check(sql, schema)  # raises GateRejected if the gate would block it
+        # each engine's form (written or derived) must pass that engine's gate
+        for dialect in ("sqlite", "mysql"):
+            for sql in gold_for(item, dialect):
+                check(sql, schema, dialect=dialect)  # raises GateRejected if blocked
 
 
 def test_exists_subqueries_pass() -> None:

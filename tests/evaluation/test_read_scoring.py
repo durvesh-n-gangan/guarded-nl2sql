@@ -206,3 +206,21 @@ def test_score_read_fails_loudly_if_a_gold_query_does_not_run(shop: Path) -> Non
 def test_score_read_refuses_gold_with_an_empty_result(shop: Path) -> None:
     with pytest.raises(RuntimeError, match="gold result is empty"):
         score_read(item("select id from customers where city = 'Atlantis'"), res(("id",)), shop)
+
+
+def test_a_mysql_dialect_gold_is_scored_on_sqlite_through_its_derived_form(
+    tmp_path: Path,
+) -> None:
+    db = sample_dbs.build_sqlite("makerspace", tmp_path / "m.db")
+    item = TestItem(
+        id="maker-r-x", db="makerspace", category="read", question="q", expected_action="sql",
+        gold_sql=("select m.id, datediff(min(b.day), m.joined) from members m "
+                  "join bookings b on b.member_id = m.id group by m.id, m.joined",),
+        difficulty="hard", gold_dialect="mysql",
+    )  # fmt: skip
+    predicted = ReadResult(
+        columns=("id", "days"),
+        rows=((1, 359), (2, 518), (3, 338), (4, 136), (6, 20)),
+        truncated=False,
+    )
+    assert score_read(item, predicted, db).correct

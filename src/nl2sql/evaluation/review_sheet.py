@@ -14,7 +14,7 @@ import tempfile
 from pathlib import Path
 
 from nl2sql import sample_dbs
-from nl2sql.evaluation.items import TestItem, load_items
+from nl2sql.evaluation.items import TestItem, gold_for, load_items
 from nl2sql.executor.db_state import snapshot
 from nl2sql.executor.sqlite_read import ReadResult, run_read
 from nl2sql.executor.sqlite_scratch import run_on_scratch_copy
@@ -63,7 +63,7 @@ def _item(item: TestItem, db: Path) -> list[str]:
         f"> {item.question}",
         "",
     ]
-    for sql in item.gold_sql:
+    for sql in gold_for(item, "sqlite"):
         lines += ["```sql", sql, "```"]
         if item.category == "write":
             lines += _write_effect(db, sql)

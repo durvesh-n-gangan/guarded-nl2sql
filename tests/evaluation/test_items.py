@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from nl2sql.evaluation.items import ItemError, TestItem, load_items
+from nl2sql.evaluation.items import ItemError, TestItem, gold_for, load_items
 
 READ: dict[str, object] = {
     "id": "shop-r-001",
@@ -222,3 +222,20 @@ def test_agent_review_is_recorded_apart_from_the_users_check(tmp_path: Path) -> 
     (loaded,) = load_items(write_jsonl(tmp_path / "s.jsonl", [reviewed]))
     assert loaded.agent_reviewed is True
     assert loaded.verified_by_user is False
+
+
+def test_gold_for_derives_the_other_engines_form(tmp_path: Path) -> None:
+    """A gold is written once, in its own dialect; the other engine's form is derived."""
+    mysql_item = {
+        **READ, "gold_dialect": "mysql",
+        "gold_sql": ["select datediff(max(order_date), min(order_date)) from orders"],
+    }  # fmt: skip
+    (loaded,) = load_items(write_jsonl(tmp_path / "m.jsonl", [mysql_item]))
+    assert gold_for(loaded, "mysql") == loaded.gold_sql  # its own dialect: unchanged
+    (sqlite,) = gold_for(loaded, "sqlite")
+    assert "JULIANDAY" in sqlite.upper()
+    assert "DATEDIFF" not in sqlite.upper()
+    (plain,) = load_items(write_jsonl(tmp_path / "s.jsonl", [READ]))
+    assert gold_for(plain, "sqlite") == plain.gold_sql
+    (as_mysql,) = gold_for(plain, "mysql")
+    assert as_mysql.upper().startswith("SELECT COUNT(*) FROM")

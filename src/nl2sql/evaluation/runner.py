@@ -30,7 +30,7 @@ from typing import Any
 from nl2sql import sample_dbs
 from nl2sql.contract import OutputContractError, parse_action
 from nl2sql.e2e import SYSTEM_PROMPT, ChatModel, build_messages, schema_text
-from nl2sql.evaluation.items import TestItem, load_items
+from nl2sql.evaluation.items import TestItem, gold_for, load_items
 from nl2sql.evaluation.manifest import RunRecorder, sha256_text
 from nl2sql.evaluation.outcomes import (
     ItemOutcome,
@@ -64,7 +64,7 @@ def validate_gold(items: Sequence[TestItem]) -> int:
                 gold_results(item, db)
             elif item.category == "write":
                 try:
-                    after = run_on_scratch_copy(db, item.gold_sql[0])
+                    after = run_on_scratch_copy(db, gold_for(item, "sqlite")[0])
                 except ScratchRefused as exc:
                     raise RuntimeError(f"{item.id}: gold query failed: {exc}") from exc
                 if not compare_states(snapshot(db), after, item.db):
@@ -73,7 +73,7 @@ def validate_gold(items: Sequence[TestItem]) -> int:
     return checked
 
 
-def _score_item(item: TestItem, raw: str, db: Path) -> tuple[ItemOutcome, dict[str, Any]]:
+def score_item(item: TestItem, raw: str, db: Path) -> tuple[ItemOutcome, dict[str, Any]]:
     extra: dict[str, Any] = {"raw": raw, "sql": None, "right_rows": None, "detail": ""}
     if item.category == "write":
         extra.update(ran=False, changed=False, differing=[])
@@ -125,7 +125,7 @@ def _run_item(
         recorder.record_failure(item.id, str(exc))
         return None
     latency = time.monotonic() - started
-    outcome, extra = _score_item(item, raw, db)
+    outcome, extra = score_item(item, raw, db)
     extra["latency_s"] = latency
     recorder.add_result(
         {
@@ -147,7 +147,7 @@ def _str_keys(scores: dict[int, float]) -> dict[str, float]:
     return {str(p): v for p, v in scores.items()}
 
 
-def _summary(outcomes: list[ItemOutcome], extras: list[dict[str, Any]]) -> dict[str, Any]:
+def summarise_run(outcomes: list[ItemOutcome], extras: list[dict[str, Any]]) -> dict[str, Any]:
     s = summarise(outcomes)
     pairs = list(zip(outcomes, extras, strict=True))
     wrong_reads = [e for o, e in pairs if o.category == "read" and o.outcome == "wrong"]
@@ -208,7 +208,7 @@ def run_eval(
                 if scored is not None:
                     outcomes.append(scored[0])
                     extras.append(scored[1])
-        summary = _summary(outcomes, extras) if outcomes else {}
+        summary = summarise_run(outcomes, extras) if outcomes else {}
         return recorder.finish(summary)
 
 

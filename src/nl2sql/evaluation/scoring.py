@@ -37,7 +37,7 @@ from dataclasses import dataclass
 from decimal import Context, Decimal
 from pathlib import Path
 
-from nl2sql.evaluation.items import TestItem
+from nl2sql.evaluation.items import TestItem, gold_for
 from nl2sql.executor.sqlite_read import ReadRefused, ReadResult, run_read
 
 MAX_PERMUTED_COLUMNS = 8
@@ -156,7 +156,7 @@ def gold_results(item: TestItem, db_path: Path) -> list[ReadResult]:
     never a wrong answer by the model, so it raises.
     """
     results: list[ReadResult] = []
-    for sql in item.gold_sql:
+    for sql in gold_for(item, "sqlite"):
         try:
             result = run_read(db_path, sql)
         except ReadRefused as exc:

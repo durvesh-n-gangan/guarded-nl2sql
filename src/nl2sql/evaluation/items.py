@@ -205,6 +205,17 @@ def _parse_item(raw: dict[str, object]) -> TestItem:
     )
 
 
+def gold_for(item: TestItem, dialect: GoldDialect) -> tuple[str, ...]:
+    """The item's gold queries in ``dialect``: as written when it is the item's own dialect,
+    otherwise derived with sqlglot (never hand-copied). Each derived form must still give
+    the same result on that engine; the cross-engine gold check runs that comparison."""
+    if dialect == item.gold_dialect:
+        return item.gold_sql
+    return tuple(
+        sqlglot.transpile(sql, read=item.gold_dialect, write=dialect)[0] for sql in item.gold_sql
+    )
+
+
 def load_items(path: Path) -> list[TestItem]:
     """Load and validate every item in a JSONL file; raise ItemError naming the first bad line.
 

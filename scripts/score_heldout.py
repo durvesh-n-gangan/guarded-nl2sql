@@ -180,12 +180,10 @@ def base_files(base: Path) -> dict[str, str]:
     return {n: sha256(base / n) for n in names if n != "model.safetensors.index.json"}
 
 
-def score_checkpoint(run: str, step: int, weights: Path | None, items: list[HeldoutItem],
-                     summary_extra: dict[str, Any], manifest: dict[str, Any],
-                     out: Path, root: Path = DATA / "dbs",
-                     verify: Callable[[], None] | None = None) -> dict[str, Any]:  # fmt: skip
-    from mlx_lm import load, stream_generate
-    from mlx_lm.sample_utils import make_sampler
+def load_checkpoint(run: str, step: int, weights: Path | None) -> tuple[Any, Any, Path | None]:
+    """mlx-lm model and tokenizer for the run's base plus that step's adapter (none for an
+    untuned base), and the converted adapter folder."""
+    from mlx_lm import load
 
     base, _ = base_model(run)
     layers = json.loads((base / "config.json").read_text())["num_hidden_layers"]
@@ -196,19 +194,36 @@ def score_checkpoint(run: str, step: int, weights: Path | None, items: list[Held
     )
     model, tokenizer = load(str(base), adapter_path=None if adapter is None else str(adapter),
                             tokenizer_config={"trust_remote_code": False})[:2]  # fmt: skip
-    sampler = make_sampler(temp=0.0)
+    return model, tokenizer, adapter
+
+
+def generate(model: Any, tokenizer: Any, messages: list[dict[str, str]]) -> tuple[str, str | None]:
+    """Greedy answer with the tokenizer's chat template, as in training; and why it stopped."""
+    from mlx_lm import stream_generate
+    from mlx_lm.sample_utils import make_sampler
+
+    prompt = tokenizer.apply_chat_template(
+        messages, tokenize=True, add_generation_prompt=True, return_dict=False
+    )
+    if not (isinstance(prompt, list) and all(isinstance(t, int) for t in prompt)):
+        raise SystemExit("the chat template did not return token ids")  # fmt: skip
+    text, finish = "", None
+    for response in stream_generate(model, tokenizer, prompt, max_tokens=MAX_TOKENS,
+                                    sampler=make_sampler(temp=0.0)):  # fmt: skip
+        text += response.text
+        finish = response.finish_reason
+    return text, finish
+
+
+def score_checkpoint(run: str, step: int, weights: Path | None, items: list[HeldoutItem],
+                     summary_extra: dict[str, Any], manifest: dict[str, Any],
+                     out: Path, root: Path = DATA / "dbs",
+                     verify: Callable[[], None] | None = None) -> dict[str, Any]:  # fmt: skip
+    model, tokenizer, adapter = load_checkpoint(run, step, weights)
     rows, verdicts, start = [], [], time.time()
     for item in items:
-        prompt = tokenizer.apply_chat_template(
-            list(item.messages), tokenize=True, add_generation_prompt=True, return_dict=False
-        )
-        if not (isinstance(prompt, list) and all(isinstance(t, int) for t in prompt)):
-            raise SystemExit("the chat template did not return token ids")  # fmt: skip
-        text, finish, t0 = "", None, time.time()
-        for response in stream_generate(model, tokenizer, prompt, max_tokens=MAX_TOKENS,
-                                        sampler=sampler):  # fmt: skip
-            text += response.text
-            finish = response.finish_reason
+        t0 = time.time()
+        text, finish = generate(model, tokenizer, list(item.messages))
         verdict = score_answer(item, text, root)
         verdicts.append(verdict)
         rows.append({"id": item.id, "category": item.category, "output": text,

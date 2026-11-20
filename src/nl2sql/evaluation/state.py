@@ -33,7 +33,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
 
-from nl2sql.evaluation.items import TestItem
+from nl2sql.evaluation.items import TestItem, gold_for
 from nl2sql.evaluation.scoring import normalise_value
 from nl2sql.executor.db_state import DbState, Row, snapshot
 from nl2sql.executor.sqlite_scratch import ScratchRefused, run_on_scratch_copy
@@ -49,12 +49,13 @@ class WriteVerdict:
     changed: bool  # the prediction changed the database at all
     differing: tuple[str, ...]  # "schema" and/or table names where it differs from gold
     error: str = ""  # why the prediction did not run (authorizer refusal, SQL error, timeout)
+    sql: str | None = None  # the statement as run, when it differs from the answer (MySQL form)
 
 
 _DATETIME = re.compile(r"(\d{4}-\d{2}-\d{2})[ Tt](\d{2}:\d{2})(:\d{2})?")
 
 
-def _type_kind(declared: str) -> str:
+def type_kind(declared: str) -> str:
     """SQLite's column-affinity rules (in their order), with date types as their own kind."""
     t = declared.upper()
     if "INT" in t:
@@ -82,7 +83,7 @@ def _schema_key(state: DbState) -> tuple[object, ...]:
         if entry[0] == "table":
             _, name, raw_cols, fks = entry
             cols = tuple(
-                (n, _type_kind(str(t)), nn, _default(d), pk, hidden)
+                (n, type_kind(str(t)), nn, _default(d), pk, hidden)
                 for n, t, nn, d, pk, hidden in cast(tuple[tuple[object, ...], ...], raw_cols)
             )
             out.append(("table", name, cols, fks))
@@ -117,7 +118,7 @@ def _datetime_columns(db_name: str | None, *states: DbState) -> frozenset[tuple[
         (str(entry[1]), str(col[0]))
         for state in states for entry in state.schema if entry[0] == "table"
         for col in cast(tuple[tuple[object, ...], ...], entry[2])
-        if _type_kind(str(col[1])) == "datetime"
+        if type_kind(str(col[1])) == "datetime"
     }  # fmt: skip
     return frozenset(spec | declared)
 
@@ -166,7 +167,7 @@ def compare_states(a: DbState, b: DbState, db_name: str | None = None) -> tuple[
 
 def score_write(item: TestItem, predicted_sql: str, db_path: Path) -> WriteVerdict:
     base = snapshot(db_path)
-    (gold_sql,) = item.gold_sql
+    (gold_sql,) = gold_for(item, "sqlite")
     try:
         gold = run_on_scratch_copy(db_path, gold_sql)
     except ScratchRefused as exc:

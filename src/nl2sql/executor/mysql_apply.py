@@ -32,7 +32,7 @@ import subprocess
 import tempfile
 from collections import Counter
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -72,6 +72,10 @@ class MySQLSchemaPreview:
     tier: Tier
     schema_changes: tuple[str, ...]
     rows_lost: dict[str, int]
+    # The scratch copy's structure after the change: per table its columns (name, type,
+    # nullable, default, position, in the primary key), and one entry per secondary index
+    # ("index on <table>:<non_unique>:<columns>"). Lets two effects be compared (slice 4.6).
+    structure: dict[str, tuple[object, ...]] = field(default_factory=dict)
 
 
 class MySQLUndoRefused(Exception):
@@ -111,7 +115,8 @@ class MySQLApplied:
 def _structure(cur: Any, database: str) -> dict[str, tuple[object, ...]]:
     cur.execute(
         "select lower(table_name), lower(column_name), column_type, is_nullable, column_default, "
-        "ordinal_position from information_schema.columns where table_schema = %s",
+        "ordinal_position, column_key = 'PRI' "
+        "from information_schema.columns where table_schema = %s",
         (database,),
     )
     tables: dict[str, list[tuple[object, ...]]] = {}
@@ -189,6 +194,7 @@ def preview_schema_mysql(env: dict[str, str], database: str, sql: str) -> MySQLS
         tier=Tier.DESTRUCTIVE,
         schema_changes=changes,
         rows_lost=lost,
+        structure=after,
     )
 
 

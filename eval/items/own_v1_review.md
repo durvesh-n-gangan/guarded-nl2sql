@@ -1925,7 +1925,7 @@ Notes: Only the join date is stored. Drafted 20 Nov by Claude (slice 1.8).
 ## clinic-r-011
 **read / easy** on `clinic`, expects **sql**
 
-> How many doctors work at the clinic?
+> How many doctors does the clinic have?
 
 ```sql
 select count(*) from doctors
@@ -1934,7 +1934,7 @@ select count(*) from doctors
 |---|
 | 4 |
 
-Notes: 4. Drafted 20 Nov by Claude (slice 1.8). Reworded from 'How many doctors are there?' (20 Nov): the leak check found it at or near Spider training questions.
+Notes: 4. Drafted 20 Nov by Claude (slice 1.8). Reworded from 'How many doctors are there?' (20 Nov): the leak check found it at or near Spider training questions. Reworded again 20 Nov to the re-review's more natural wording.
 
 - [x] passed the review agent
 - [ ] correct as written
@@ -2542,24 +2542,30 @@ Notes: No age threshold is given. Drafted 20 Nov by Claude (slice 1.8).
 ## clinic-a-005
 **ambiguous** on `clinic`, expects **clarify**
 
-> Show the appointments with the general practitioner.
+> Show the appointments for Dr. Patel's patients.
 
 ```sql
-select id from appointments where doctor_id = 1
+select id from appointments where doctor_id = 2
+```
+| id |
+|---|
+| 2 |
+| 5 |
+| 8 |
+| 9 |
+
+```sql
+select id from appointments where patient_id in (select patient_id from appointments where doctor_id = 2)
 ```
 | id |
 |---|
 | 1 |
-| 4 |
-| 6 |
+| 2 |
+| 5 |
+| 8 |
+| 9 |
 
-```sql
-select id from appointments where doctor_id = 4
-```
-| id |
-|---|
-
-Notes: Two doctors work in general medicine (Dr. Ana Silva and Dr. Tom Hughes); Dr. Hughes has no appointments, so that reading returns no rows. Drafted 20 Nov by Claude (slice 1.8).
+Notes: His own appointments (2, 5, 8, 9), or every appointment of the patients he has seen (adds 1, Priya Nair id 1 with Dr. Silva)? Replaces 'Show the appointments with the general practitioner', whose Dr. Hughes reading returned no rows, which the runner's gold check refuses (found 20 Nov, slice 4.6). Drafted 20 Nov by Claude.
 
 - [x] passed the review agent
 - [ ] correct as written
@@ -2627,7 +2633,7 @@ Notes: 'See' as attended (done) appointments, or any appointment including booke
 > Show the evening appointments.
 
 ```sql
-select id from appointments where time(starts_at) >= '18:00:00'
+select id from appointments where strftime('%H:%M', starts_at) >= '18:00'
 ```
 | id |
 |---|
@@ -2635,7 +2641,7 @@ select id from appointments where time(starts_at) >= '18:00:00'
 | 8 |
 
 ```sql
-select id from appointments where time(starts_at) >= '16:00:00'
+select id from appointments where strftime('%H:%M', starts_at) >= '16:00'
 ```
 | id |
 |---|
@@ -2643,7 +2649,7 @@ select id from appointments where time(starts_at) >= '16:00:00'
 | 5 |
 | 8 |
 
-Notes: When does evening start? 18:00 gives 3 and 8 (both late night); 16:00 adds 5. Drafted 20 Nov by Claude (slice 1.8).
+Notes: When does evening start? 18:00 gives 3 and 8 (both late night); 16:00 adds 5. Drafted 20 Nov by Claude (slice 1.8). Golds use strftime, not time(), which the MySQL gate does not allow (cross-engine gold check, 20 Nov).
 
 - [x] passed the review agent
 - [ ] correct as written
@@ -2780,7 +2786,7 @@ Notes: No hire dates. Drafted 20 Nov by Claude (slice 1.8).
 ## maker-r-010
 **read / easy** on `makerspace`, expects **sql**
 
-> What is the total number of members in the makerspace?
+> How many members does the makerspace have?
 
 ```sql
 select count(*) from members
@@ -2789,7 +2795,7 @@ select count(*) from members
 |---|
 | 6 |
 
-Notes: 6. Drafted 20 Nov by Claude (slice 1.8). Reworded from 'How many members are there?' (20 Nov): the leak check found it at or near Spider training questions.
+Notes: 6. Drafted 20 Nov by Claude (slice 1.8). Reworded from 'How many members are there?' (20 Nov): the leak check found it at or near Spider training questions. Reworded again 20 Nov to the re-review's more natural wording. Counting distinct names gives 5 (two Ben Carters).
 
 - [x] passed the review agent
 - [ ] correct as written
@@ -3112,9 +3118,9 @@ Notes: Ben Carter (id 2), Laser cutter. The anti-join must match both member and
 > For each member who has made a booking, how many days after joining was their first booking? Give the member id and the number of days.
 
 ```sql
-select m.id, cast(julianday(min(b.day)) - julianday(m.joined) as integer) from members m join bookings b on b.member_id = m.id group by m.id, m.joined
+SELECT m.id, CAST((JULIANDAY(MIN(b.day)) - JULIANDAY(m.joined)) AS INTEGER) FROM members AS m JOIN bookings AS b ON b.member_id = m.id GROUP BY m.id, m.joined
 ```
-| id | cast(julianday(min(b.day)) - julianday(m.joined) as integer) |
+| id | CAST((JULIANDAY(MIN(b.day)) - JULIANDAY(m.joined)) AS INTEGER) |
 |---|---|
 | 1 | 359 |
 | 2 | 518 |
@@ -3122,7 +3128,7 @@ select m.id, cast(julianday(min(b.day)) - julianday(m.joined) as integer) from m
 | 4 | 136 |
 | 6 | 20 |
 
-Notes: 1: 359, 2: 518, 3: 338, 4: 136, 6: 20 (2024 is a leap year). Open for slice 4.6: sqlglot keeps JULIANDAY when going to MySQL, which has no such function; the MySQL path needs the form datediff(min(b.day), m.joined) (review 20 Nov). Kept in SQLite because nothing derives golds across dialects yet. Drafted 20 Nov by Claude (slice 1.8).
+Notes: 1: 359, 2: 518, 3: 338, 4: 136, 6: 20 (2024 is a leap year). Gold written in MySQL (DATEDIFF) because SQLite's julianday has no MySQL form; the SQLite form is derived by sqlglot as CAST(JULIANDAY(..) - JULIANDAY(..) AS INTEGER) and gives the same result (cross-engine gold check, 20 Nov). Drafted 20 Nov by Claude (slice 1.8). On MySQL an answer that uses julianday (the natural SQLite form) is refused by the gate, so this item also measures the cost of answering in SQLite and transpiling (slice 4.6).
 
 - [x] passed the review agent
 - [ ] correct as written
