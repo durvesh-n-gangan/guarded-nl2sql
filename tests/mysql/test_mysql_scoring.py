@@ -15,6 +15,10 @@ from nl2sql.evaluation.items import TestItem
 from nl2sql.evaluation.mysql_scoring import MySQLScorer, TranspileError, score_item_mysql, to_mysql
 from nl2sql.mysql_setup import connect
 
+from .conftest import ENV
+
+pytestmark = pytest.mark.skipif(ENV is None, reason="private MySQL instance not running")
+
 
 @pytest.fixture
 def scorer(env: dict[str, str]) -> Iterator[MySQLScorer]:

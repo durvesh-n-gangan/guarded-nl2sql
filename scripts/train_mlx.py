@@ -36,7 +36,7 @@ from nl2sql.train.prompt import IGNORE
 from nl2sql.train.runbook import TrainConfig, mlx_config, same_run, tokenize_example
 
 REPO = Path(__file__).resolve().parents[1]
-DATA = REPO / "data" / "kaggle"
+DATA = REPO / "data" / "kaggle"  # round 2 (slice 4.7): data/kaggle_v2, run name "-r2"
 MODELS = REPO / "models"
 
 
@@ -97,9 +97,14 @@ def main() -> int:
     parser.add_argument("--learning-rate", type=float, default=None,
                         help="override the shared learning rate; the run gets its own folder, "
                         "mlx-<size>-lr<rate> (user's request, 19 Nov: the 1.5B spiked at 2e-4)")
+    parser.add_argument("--data-round", type=int, choices=(1, 2), default=1,
+                        help="2: train on data/kaggle_v2 into mlx-<size>-r2, same settings")
     args = parser.parse_args()
+    global DATA
+    if args.data_round == 2:
+        DATA = REPO / "data" / "kaggle_v2"
     cfg = TrainConfig(size=args.size)
-    name = f"mlx-{args.size}"
+    name = f"mlx-{args.size}" + ("-r2" if args.data_round == 2 else "")
     if args.learning_rate is not None and args.learning_rate != cfg.learning_rate:
         cfg = replace(cfg, learning_rate=args.learning_rate)
         name += f"-lr{args.learning_rate:.0e}"
@@ -114,7 +119,7 @@ def main() -> int:
     manifest = json.loads((DATA / "manifest.json").read_text())
     train_sha = sha256(DATA / "train.jsonl")
     if train_sha != manifest["outputs"]["train.jsonl"]:
-        raise SystemExit("data/kaggle/train.jsonl differs from its manifest")
+        raise SystemExit(f"{DATA}/train.jsonl differs from its manifest")
     if previous:
         revision = previous["base_revision"]
     else:

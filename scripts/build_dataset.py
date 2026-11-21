@@ -10,6 +10,7 @@ import argparse
 import json
 from dataclasses import replace as dc_replace
 import sys
+from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
 from typing import TypeVar
@@ -260,10 +261,20 @@ SEED = 0
 
 
 CORRECTIONS = (REPO / "review" / "corrections_v1.jsonl", REPO / "review" / "corrections_v2.jsonl")
+# Second training round (slice 4.7, PLAN §5 mix change): drops refusals that refuse because a
+# question names a year, and adds recent-date copies of training-side Spider reads.
+CORRECTIONS_V2 = (*CORRECTIONS, REPO / "review" / "corrections_v3.jsonl")
+FINAL_V2 = DATA / "final_v2"
+DATED = DATA / "dbs_dated"
 
 
-def stage_final() -> dict[str, object]:
-    """Dedupe across every source, leak check, mix, split, exit check, review sheet."""
+def stage_final(round_: int = 1) -> dict[str, object]:
+    """Dedupe across every source, leak check, mix, split, exit check, review sheet. Round 2
+    (data/final_v2) also applies corrections_v3 and adds recent-date copies of the training
+    side's Spider reads after the split, so the validation set (and the held-out sample drawn
+    from it) does not change."""
+    corrections_files = CORRECTIONS if round_ == 1 else CORRECTIONS_V2
+    final_dir = FINAL if round_ == 1 else FINAL_V2
     from nl2sql import sample_dbs
     from nl2sql.data.dedupe import dedupe
     from nl2sql.data.own_writes import verify_statement
@@ -291,7 +302,7 @@ def stage_final() -> dict[str, object]:
         for e in examples
     ]
     corrections = [
-        json.loads(line) for path in CORRECTIONS for line in path.read_text().splitlines() if line
+        json.loads(line) for path in corrections_files for line in path.read_text().splitlines() if line
     ]
     examples, corrected_out, corrections_report = apply_corrections(examples, corrections)
     deduped, dup_dropped, dedupe_stats = dedupe(examples)
@@ -300,15 +311,13 @@ def stage_final() -> dict[str, object]:
     own_path = REPO / "eval" / "items" / "own_v1.jsonl"
     own_items = load_items(own_path)
     table_sets = {e.db_id: {t.name.lower() for t in read_schema(DATA / e.db_path)} for e in deduped}
-    clean, leaks, leak_report = leak_check(
-        deduped,
-        dev_dbs={r["db_id"] for r in dev},
+    leak_args = dict(dev_dbs={r["db_id"] for r in dev},
         dev_questions={r["question"] for r in dev},
         own_questions=[i.question for i in own_items],
         own_dbs=set(sample_dbs.DATABASES),
         own_tables={t.name.lower() for db in sample_dbs.DATABASES.values() for t in db.tables},
-        table_sets=table_sets,
-    )
+        table_sets=table_sets)
+    clean, leaks, leak_report = leak_check(deduped, **leak_args)
     own_count = sum(e.source == "own-write" for e in clean)
     mixed, mix_report = mix(clean, max_gretel=max(1500, WRITE_TOTAL - own_count), seed=SEED)
 
@@ -325,10 +334,27 @@ def stage_final() -> dict[str, object]:
                 continue
         final.append(e)
     train, val = split_by_database(final, val_share=VAL_SHARE, seed=SEED)
+    dated_report: dict[str, object] = {}
+    if round_ == 2:
+        from nl2sql.data.date_shift import ShiftRejected, shift_example
+
+        dated, why = [], Counter()
+        for e in train:
+            if e.source == "spider":
+                try:
+                    dated.append(shift_example(e, DATA, DATED))
+                except ShiftRejected as exc:
+                    why[str(exc).split(":")[0]] += 1
+        dated_tables = {e.db_id: table_sets[e.db_id] for e in dated}
+        dated_clean, dated_leaks, _ = leak_check(dated, **{**leak_args, "table_sets": dated_tables})
+        leaks += dated_leaks
+        train += dated_clean
+        dated_report = {"kept": len(dated_clean), "leaks": len(dated_leaks),
+                        "rejected": dict(why.most_common()), "databases": len({e.db_id for e in dated_clean})}  # fmt: skip
     sheet = review_sheet(train, DATA / "review" / "train_sample_100.md", size=100, seed=SEED)
     extra = {
         "dedupe": dedupe_stats,
-        "corrections": {"files": {p.relative_to(REPO).as_posix(): sha256_file(p) for p in CORRECTIONS},
+        "corrections": {"files": {p.relative_to(REPO).as_posix(): sha256_file(p) for p in corrections_files},
                         **corrections_report,
                         "refusals_reworded": True},
         "leaks": leak_report,
@@ -356,10 +382,12 @@ def stage_final() -> dict[str, object]:
                        "failed": len(failed)},
         "review_sheet": {"path": "data/review/train_sample_100.md", "ids": [e.id for e in sheet]},
         "val_dbs": sorted({e.db_id for e in val})[:50],
+        "round": round_,
+        "dated": dated_report,
     }  # fmt: skip
-    write_stage(FINAL, "val", val, [], sources, {"part": "validation"}, DATA)
+    write_stage(final_dir, "val", val, [], sources, {"part": "validation"}, DATA)
     return write_stage(
-        FINAL, "train", train, corrected_out + dup_dropped + leaks + failed, sources, extra, DATA
+        final_dir, "train", train, corrected_out + dup_dropped + leaks + failed, sources, extra, DATA
     )
 
 
@@ -369,6 +397,7 @@ def _stats(path: Path) -> dict[str, object]:
 
 STAGES: dict[str, Callable[[], dict[str, object]]] = {
     "final": stage_final,
+    "final_v2": lambda: stage_final(2),
     "variants": stage_variants,
     "clarify_teacher": stage_clarify_teacher,
     "own_writes": stage_own_writes,

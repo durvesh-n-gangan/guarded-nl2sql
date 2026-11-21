@@ -66,7 +66,7 @@ OUT = REPO / "runs" / "heldout"
 MAX_TOKENS = 400  # the longest held-out target is far shorter; hitting it is recorded
 GENERATION = {"sampler": "greedy (temperature 0)", "max_tokens": MAX_TOKENS,
               "prompt": "tokenizer chat template, add_generation_prompt=True"}  # fmt: skip
-RUNS = ("kaggle-7b", "kaggle-1.5b", "mlx-3b", "mlx-1.5b", "mlx-1.5b-lr1e-04")
+RUNS = ("kaggle-7b", "kaggle-1.5b", "mlx-3b", "mlx-1.5b", "mlx-1.5b-lr1e-04", "mlx-3b-r2")
 # Untuned bases (no adapter, scored as "step 0"): the same 4-bit base the paired run was
 # trained from, so base and fine-tuned differ only by the adapter.
 BASES = {"base-7b": "kaggle-7b", "base-3b": "mlx-3b", "base-1.5b": "mlx-1.5b-lr1e-04"}

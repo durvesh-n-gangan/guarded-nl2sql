@@ -25,8 +25,15 @@ HELDOUT = 100  # PLAN §6: checkpoints are scored on 100 held-out examples
 
 
 def main() -> int:
-    out = DATA / "kaggle"
-    manifest = export(DATA / "final", DATA, out, seed=SEED, drop_share=DROP_SHARE,
+    import argparse
+
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--round", type=int, choices=(1, 2), default=1,
+                        help="2: data/final_v2 -> data/kaggle_v2 (slice 4.7, PLAN §5 mix change)")
+    args = parser.parse_args()
+    src, out = ((DATA / "final", DATA / "kaggle") if args.round == 1
+                else (DATA / "final_v2", DATA / "kaggle_v2"))  # fmt: skip
+    manifest = export(src, DATA, out, seed=SEED, drop_share=DROP_SHARE,
                       heldout_size=HELDOUT)  # fmt: skip
     # The notebooks import the project's pure-Python helpers from the uploaded folder (4.2).
     code = out / "code" / "nl2sql"
@@ -39,7 +46,8 @@ def main() -> int:
                  "code_files": len(list(code.rglob("*.py"))),
                  "code_sha256": code_sha256(code, relative_to=out),
                  "notebook_sha256": hashlib.sha256(notebook.read_bytes()).hexdigest(),
-                 "created": datetime.now(UTC).isoformat(timespec="seconds")}  # fmt: skip
+                 "created": datetime.now(UTC).isoformat(timespec="seconds"),
+                 "round": args.round, "source": str(src.relative_to(REPO))}  # fmt: skip
     (out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     print(json.dumps({k: manifest[k] for k in ("prompt_version", "counts", "code_dirty")}))
     return 0
