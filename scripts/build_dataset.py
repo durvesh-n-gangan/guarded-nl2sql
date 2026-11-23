@@ -147,6 +147,47 @@ def stage_own_inserts() -> dict[str, object]:
     return write_stage(WORK, "own_inserts", kept, dropped, [WORK / "spider.jsonl"], extra, DATA)
 
 
+# Round-2 step 2 (slice 4.8, PLAN.md §5 mix change): statement-first reads for the patterns
+# round 1 lacked. Pilot first (about 50 per pattern); only training-side databases, so the
+# validation split (and the held-out sample drawn from it) does not change.
+OWN_READS_PER_PATTERN = 50
+OWN_READS_MAX_SECONDS = 5 * 3600
+OWN_READS_SMOKE_DBS = 3
+
+
+def train_side_dbs() -> list[Path]:
+    """teacher_dbs() limited to databases on the training side of the round-2 split."""
+    from nl2sql.data.records import load_jsonl
+
+    train = {e.db_id for e in load_jsonl(FINAL_V2 / "train.jsonl")}
+    val = {e.db_id for e in load_jsonl(FINAL_V2 / "val.jsonl")}
+    return [p for p in teacher_dbs() if p.stem in train and p.stem not in val]
+
+
+def stage_own_reads(smoke: bool = False) -> dict[str, object]:
+    from nl2sql.data.own_reads import generate
+    from nl2sql.data.records import load_jsonl
+    from nl2sql.data.stage import write_stage
+    from nl2sql.llm import OllamaClient
+
+    name = "own_reads_smoke" if smoke else "own_reads"
+    out = WORK / f"{name}_raw.jsonl"
+    dbs = train_side_dbs()
+    with OllamaClient(model=TEACHER, timeout_s=300.0) as teacher:
+        info = teacher.model_info()
+        progress = generate(teacher, dbs[:OWN_READS_SMOKE_DBS] if smoke else dbs, DATA, out,
+                            target_per_pattern=OWN_READS_PER_PATTERN, rounds=1,
+                            max_seconds=None if smoke else OWN_READS_MAX_SECONDS)  # fmt: skip
+    kept = load_jsonl(out)
+    dropped = [
+        json.loads(line)
+        for line in out.with_name(f"{name}_raw_dropped.jsonl").read_text().splitlines()
+    ]
+    extra = {"teacher": TEACHER, "teacher_digest": info.get("digest"), "progress": progress,
+             "train_side_databases": len(dbs)}  # fmt: skip
+    return write_stage(WORK, name, kept, dropped, [FINAL_V2 / "train.jsonl"], extra, DATA)
+
+
 MISSING_TARGET = 350
 MAX_PER_TABLE = 2
 CLARIFY_TARGET = 350
@@ -402,6 +443,8 @@ STAGES: dict[str, Callable[[], dict[str, object]]] = {
     "clarify_teacher": stage_clarify_teacher,
     "own_writes": stage_own_writes,
     "own_inserts": stage_own_inserts,
+    "own_reads": stage_own_reads,
+    "own_reads_smoke": lambda: stage_own_reads(smoke=True),
     "spider": stage_spider,
     "gretel": stage_gretel,
     "dedupe": stage_dedupe,
