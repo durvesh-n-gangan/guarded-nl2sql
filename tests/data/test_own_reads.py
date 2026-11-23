@@ -304,6 +304,22 @@ def test_not_exists_is_right_where_not_in_returns_nothing(tmp_path: Path) -> Non
     assert sorted(verified.result.rows) == [("Bob",), ("Di",)]
 
 
+def test_not_exists_leaves_a_nested_subquery_alone() -> None:
+    # pilot finding (23 Nov): columns of a nested IN (SELECT ...) were retagged anti_t, which
+    # broke the gold or, when the name also exists in the anti table, changed its meaning
+    sql = (
+        "SELECT name FROM customers WHERE id NOT IN (SELECT customer_id FROM orders "
+        "WHERE customer_id IN (SELECT id FROM customers WHERE city = 'York'))"
+    )
+    canonical = PATTERNS["anti_join"].canonical
+    assert canonical is not None
+    target = canonical(sql)
+    assert "(SELECT id FROM customers WHERE city = 'York')" in target
+    assert "anti_t.customer_id IN" in target
+    (naive,) = naive_variants("anti_join", sql)
+    assert "(SELECT id FROM customers WHERE city = 'York')" in naive
+
+
 @pytest.mark.parametrize(
     ("sql", "reason"),
     [

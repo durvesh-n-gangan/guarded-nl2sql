@@ -235,11 +235,12 @@ def _anti_join(sql: str) -> list[str]:
         naive = root.copy()
         _remove_conjunct(naive, _same(naive, neg))
         for c in naive.find_all(exp.Column):  # the joined table must not make them ambiguous
-            if not c.table:
+            if not c.table and c.find_ancestor(exp.Select) is naive:
                 c.set("table", exp.to_identifier(outer))
         condition = inner_where.this.copy()
         for c in condition.find_all(exp.Column):
-            if not c.table or c.table == inner:
+            # a column inside a nested SELECT belongs to that query, not to anti_t (pilot, 23 Nov)
+            if c.find_ancestor(exp.Select) is None and (not c.table or c.table == inner):
                 c.set("table", exp.to_identifier(ANTI_ALIAS))
         key = cond.this.copy()
         if not key.table:
@@ -269,7 +270,8 @@ def _not_exists(sql: str) -> str:
         inner = inner_table.alias or inner_table.name
         condition = sub.args["where"].this.copy()
         for c in condition.find_all(exp.Column):
-            if not c.table or c.table == inner:
+            # a column inside a nested SELECT belongs to that query, not to anti_t (pilot, 23 Nov)
+            if c.find_ancestor(exp.Select) is None and (not c.table or c.table == inner):
                 c.set("table", exp.to_identifier(ANTI_ALIAS))
         key = cond.this.copy()
         if not key.table:
