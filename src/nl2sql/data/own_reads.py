@@ -46,9 +46,12 @@ from nl2sql.data.sqlnorm import NormaliseError, normalise
 from nl2sql.evaluation.scoring import compare_read
 from nl2sql.executor.sqlite_read import ReadRefused, ReadResult, run_read
 
-ANTI_ALIAS = "anti_t"
 _DATETIME_GLOB = "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9][ T][0-9]*"
 _SQL_IN_TEXT = re.compile(r"\bselect\b.+\bfrom\b", re.I)
+_SQL_WORDS = re.compile(
+    r"\bnull(?:s|able)?\b", re.I
+)  # "non-null" paraphrases SQL (pilot review, 23 Nov)
+_DATE_PREFIX = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 
 class _NotPattern(Exception):
@@ -122,6 +125,24 @@ def _left_join_count(sql: str) -> list[str]:
 
         if not any(counts_right(c) for e in root.expressions for c in e.find_all(exp.Count)):
             continue
+        # grouped by the parent's join key, so parents sharing another value are not merged
+        # (pilot review, 23 Nov: GROUP BY Issue_Date)
+        parent = _from_table(root)
+        parent_name = (parent.alias or parent.name).lower()
+        # only parent columns equated with a column of the joined table (a filter in the ON
+        # clause is not a key; mle-reviewer, 4.8)
+        parent_keys = {
+            p.name.lower()
+            for eq in (on.find_all(exp.EQ) if on else [])
+            for p, j in ((eq.this, eq.expression), (eq.expression, eq.this))
+            if isinstance(p, exp.Column) and isinstance(j, exp.Column)
+            and p.table.lower() == parent_name and j.table.lower() == name
+        }  # fmt: skip
+        group = root.args.get("group")
+        grouped = {c.name.lower() for c in (group.find_all(exp.Column) if group else [])
+                   if c.table.lower() in ("", parent_name)}  # fmt: skip
+        if not parent_keys & grouped:
+            continue
         inner = root.copy()
         _same(inner, join).set("side", None)
         star = root.copy()
@@ -139,9 +160,23 @@ def _null_filter(sql: str) -> list[str]:
     for node in where.find_all(exp.Is) if where else []:
         if not isinstance(node.expression, exp.Null) or node.find_ancestor(exp.Subquery):
             continue
-        target = node.parent if isinstance(node.parent, exp.Not) else node
+        negated = isinstance(node.parent, exp.Not)
         naive = root.copy()
-        _remove_conjunct(naive, _same(naive, target))
+        same = _same(naive, node.parent if negated else node)
+        either = same.parent
+        other = None
+        if not negated and isinstance(either, exp.Or):
+            other = either.expression if either.this is same else either.this
+        if (either is not None and other is not None
+                and any(c.name.lower() == node.this.name.lower()
+                        for c in other.find_all(exp.Column))):  # fmt: skip
+            # (col <> 'x' OR col IS NULL): the slip is the not-equal alone, losing the NULLs
+            either.replace(other)
+        else:
+            # the slip people make: an empty string standing for a missing value (mle-reviewer,
+            # 4.8: "= NULL" matches nothing, whatever the data, and teaches nothing about it)
+            compare = exp.NEQ if negated else exp.EQ
+            same.replace(compare(this=node.this.copy(), expression=exp.Literal.string("")))
         return [_render(naive)]
     raise _NotPattern
 
@@ -187,7 +222,8 @@ def _ratio(sql: str) -> list[str]:
     return [_render(naive)]
 
 
-def _ties(sql: str) -> list[str]:
+def _tie_parts(sql: str) -> tuple[exp.Select, exp.EQ, exp.Column, exp.Select]:
+    """The query, its ``col = (SELECT MAX/MIN ...)`` condition, the column and the subquery."""
     root = _top_select(sql)
     if root.args.get("order") or root.args.get("limit") or root.args.get("group"):
         raise _NotPattern
@@ -199,18 +235,79 @@ def _ties(sql: str) -> list[str]:
         if not (isinstance(col, exp.Column) and isinstance(sub, exp.Subquery)):
             continue
         inner = sub.this
-        if not (isinstance(inner, exp.Select) and len(inner.expressions) == 1):
-            continue
-        agg = inner.expressions[0]
-        if not isinstance(agg, exp.Max | exp.Min):
-            continue
-        naive = root.copy()
-        _remove_conjunct(naive, _same(naive, eq))
-        desc = isinstance(agg, exp.Max)
-        # SQLite's own NULL order (first when ascending), so sqlglot adds no NULLS clause
-        ordered = exp.Ordered(this=col.copy(), desc=desc, nulls_first=not desc)
-        return [_render(naive.order_by(ordered).limit(1))]
+        if (isinstance(inner, exp.Select) and len(inner.expressions) == 1
+                and isinstance(inner.expressions[0], exp.Max | exp.Min)
+                and _same_rows(root, eq, inner)):  # fmt: skip
+            return root, eq, col, inner
     raise _NotPattern
+
+
+def _unqualified(node: exp.Expression | None) -> str:
+    if node is None:
+        return ""
+    plain = node.copy()
+    for c in plain.find_all(exp.Column):
+        c.set("table", None)
+    return plain.sql(dialect="sqlite").lower()
+
+
+def _same_rows(root: exp.Select, eq: exp.EQ, inner: exp.Select) -> bool:
+    """The bound is taken over the rows the outer query keeps: the same table and the same
+    other conditions, so the naive differs by ties alone (mle-reviewer, 4.8)."""
+    if root.args.get("joins") or inner.args.get("joins"):
+        return False
+    if _from_table(root).name.lower() != _from_table(inner).name.lower():
+        return False
+    rest = root.copy()
+    _remove_conjunct(rest, _same(rest, eq))
+    rest_where, inner_where = rest.args.get("where"), inner.args.get("where")
+    return _unqualified(rest_where.this if rest_where else None) == _unqualified(
+        inner_where.this if inner_where else None
+    )
+
+
+def _ties(sql: str) -> list[str]:
+    root, eq, col, inner = _tie_parts(sql)
+    naive = root.copy()
+    _remove_conjunct(naive, _same(naive, eq))
+    desc = isinstance(inner.expressions[0], exp.Max)
+    # SQLite's own NULL order (first when ascending), so sqlglot adds no NULLS clause
+    ordered = exp.Ordered(this=col.copy(), desc=desc, nulls_first=not desc)
+    if not desc:  # NULLs sort first: without this the naive differs by NULLs, not by ties
+        naive = naive.where(exp.Not(this=exp.Is(this=col.copy(), expression=exp.Null())))
+    return [_render(naive.order_by(ordered).limit(1))]
+
+
+def _ties_over_text(db: Path, sql: str) -> bool:
+    """The extreme is a text value that is not a date ("highest alphabetical order" is not a
+    measure; pilot review, 23 Nov). The bound is read through the executor; a bound that
+    cannot be read counts as text, so the row is dropped (security-reviewer, fail closed)."""
+    try:
+        _, _, _, inner = _tie_parts(sql)
+        rows = run_read(db, _render(inner), max_rows=1).rows
+    except (_NotPattern, SqlglotError, ReadRefused):
+        return True
+    value = rows[0][0] if rows else None
+    return isinstance(value, str) and not _DATE_PREFIX.match(value)
+
+
+def _anti_ref(inner_table: exp.Table, outer: str) -> tuple[exp.Table, str]:
+    """The anti-join's table and the name its columns are qualified with: the table's own
+    name, or <name>_2 when the outer query reads the same table (no generator alias in the
+    gold; pilot review, 23 Nov)."""
+    name = inner_table.name
+    ref = name if name.lower() != outer.lower() else f"{name}_2"
+    alias = exp.TableAlias(this=exp.to_identifier(ref)) if ref != name else None
+    return exp.Table(this=exp.to_identifier(name), alias=alias), ref
+
+
+def _restricts(sub: exp.Select, where: exp.Expression) -> bool:
+    """The subquery's condition compares a column other than the selected key with a value
+    (pilot review: a condition that only fixes the key teaches nothing)."""
+    key = sub.expressions[0].name.lower()
+    return any(c.name.lower() != key and c.find_ancestor(exp.Select) is sub
+               and c.parent is not None and c.parent.find(exp.Literal) is not None
+               for c in where.find_all(exp.Column))  # fmt: skip
 
 
 def _anti_join(sql: str) -> list[str]:
@@ -228,10 +325,12 @@ def _anti_join(sql: str) -> list[str]:
             continue
         inner_where = sub.args.get("where")
         if (sub.args.get("joins") or inner_where is None or len(sub.expressions) != 1
-                or not isinstance(sub.expressions[0], exp.Column)):  # fmt: skip
+                or not isinstance(sub.expressions[0], exp.Column)
+                or not _restricts(sub, inner_where.this)):  # fmt: skip
             continue
         inner_table = _from_table(sub)
         inner = inner_table.alias or inner_table.name
+        joined, ref = _anti_ref(inner_table, outer)
         naive = root.copy()
         _remove_conjunct(naive, _same(naive, neg))
         for c in naive.find_all(exp.Column):  # the joined table must not make them ambiguous
@@ -239,15 +338,13 @@ def _anti_join(sql: str) -> list[str]:
                 c.set("table", exp.to_identifier(outer))
         condition = inner_where.this.copy()
         for c in condition.find_all(exp.Column):
-            # a column inside a nested SELECT belongs to that query, not to anti_t (pilot, 23 Nov)
+            # a column inside a nested SELECT belongs to that query (pilot, 23 Nov)
             if c.find_ancestor(exp.Select) is None and (not c.table or c.table == inner):
-                c.set("table", exp.to_identifier(ANTI_ALIAS))
+                c.set("table", exp.to_identifier(ref))
         key = cond.this.copy()
         if not key.table:
             key.set("table", exp.to_identifier(outer))
-        joined = exp.Table(this=exp.to_identifier(inner_table.name),
-                           alias=exp.TableAlias(this=exp.to_identifier(ANTI_ALIAS)))  # fmt: skip
-        on = exp.EQ(this=key, expression=exp.column(sub.expressions[0].name, table=ANTI_ALIAS))
+        on = exp.EQ(this=key, expression=exp.column(sub.expressions[0].name, table=ref))
         naive = naive.join(joined, on=on).where(exp.Not(this=condition)).distinct()
         return [_render(naive)]
     raise _NotPattern
@@ -268,17 +365,16 @@ def _not_exists(sql: str) -> str:
             continue
         inner_table = _from_table(sub)
         inner = inner_table.alias or inner_table.name
+        table, ref = _anti_ref(inner_table, outer)
         condition = sub.args["where"].this.copy()
         for c in condition.find_all(exp.Column):
-            # a column inside a nested SELECT belongs to that query, not to anti_t (pilot, 23 Nov)
+            # a column inside a nested SELECT belongs to that query (pilot, 23 Nov)
             if c.find_ancestor(exp.Select) is None and (not c.table or c.table == inner):
-                c.set("table", exp.to_identifier(ANTI_ALIAS))
+                c.set("table", exp.to_identifier(ref))
         key = cond.this.copy()
         if not key.table:
             key.set("table", exp.to_identifier(outer))
-        link = exp.EQ(this=exp.column(sub.expressions[0].name, table=ANTI_ALIAS), expression=key)
-        table = exp.Table(this=exp.to_identifier(inner_table.name),
-                          alias=exp.TableAlias(this=exp.to_identifier(ANTI_ALIAS)))  # fmt: skip
+        link = exp.EQ(this=exp.column(sub.expressions[0].name, table=ref), expression=key)
         exists = exp.select("1").from_(table).where(exp.and_(link, condition))
         _same(root, neg).replace(exp.Not(this=exp.Exists(this=exists)))
         return _render(root)
@@ -331,16 +427,26 @@ def _date_range(sql: str) -> list[str]:
         if not (isinstance(col, exp.Column) and isinstance(lit, exp.Literal) and lit.is_string):
             continue
         end = _day(str(lit.this))
-        has_start = any(
-            g.this == col and isinstance(g.expression, exp.Literal)
-            and _day(str(g.expression.this)) is not None
-            for g in where.find_all(exp.GTE)
-        )  # fmt: skip
-        if end is None or not has_start:
+        start = next((g for g in where.find_all(exp.GTE) if g.this == col
+                      and isinstance(g.expression, exp.Literal)
+                      and _day(str(g.expression.this)) is not None), None)  # fmt: skip
+        if (
+            end is None
+            or start is None
+            or any(n.find_ancestor(exp.Or) is not None for n in (lt, start))
+        ):  # both bounds must be AND parts of the WHERE (mle-reviewer, 4.8)
             continue
+        # the slips people make (pilot review, 23 Nov): "= day" for one day, BETWEEN first
+        # and last day for longer, both missing the times of the last day
         naive = root.copy()
-        last = (end - dt.timedelta(days=1)).isoformat()
-        _same(naive, lt).replace(exp.LTE(this=col.copy(), expression=exp.Literal.string(last)))
+        first, last = str(start.expression.this), (end - dt.timedelta(days=1)).isoformat()
+        same_start, same_end = _same(naive, start), _same(naive, lt)
+        _remove_conjunct(naive, same_end)
+        if first == last:
+            same_start.replace(exp.EQ(this=col.copy(), expression=exp.Literal.string(first)))
+        else:
+            same_start.replace(exp.Between(this=col.copy(), low=exp.Literal.string(first),
+                                           high=exp.Literal.string(last)))  # fmt: skip
         return [_render(naive)]
     raise _NotPattern
 
@@ -362,15 +468,19 @@ PATTERNS: dict[str, Pattern] = {
         "table: FROM the first table LEFT JOIN the second, COUNT(<a column of the second "
         "table>) (never COUNT(*), which counts 1 for a row with none), GROUP BY the first "
         "table's key, so rows with no related rows show 0.",
-        "The query keeps rows that have no related rows, with a count of 0: say clearly that "
-        "those with none are included.",
+        "The query keeps rows that have no related rows, with a count of 0: make that clear in "
+        "your own words (for example 'for every ...', 'each ..., even those without any', "
+        "'show 0 where there are none'); vary the wording.",
         _left_join_count,
     ),
     "null_filter": Pattern(
-        "a SELECT with WHERE <column> IS NULL or <column> IS NOT NULL on one of the columns "
-        "listed below as having empty values, alone or with GROUP BY or another condition.",
-        "The query leaves out, or keeps only, rows whose value is missing: say so clearly "
-        "(for example 'leave out ... with no ...' or 'that have no ...').",
+        "a SELECT on one of the columns listed below as having empty values, either: WHERE "
+        "(<column> <> <a value from the sample rows> OR <column> IS NULL), keeping rows whose "
+        "value is anything but that one, missing values included (propose this form most "
+        "often); or WHERE <column> IS NULL (alone or with GROUP BY or another condition).",
+        "The query leaves out, keeps only, or also keeps rows whose value is missing: say it "
+        "as a person would (for example 'with no ... on file', 'whose ... is unknown', 'not "
+        "in ..., including those with no ...'). Never write the word null.",
         _null_filter,
         "nulls",
     ),
@@ -384,28 +494,32 @@ PATTERNS: dict[str, Pattern] = {
     "ties": Pattern(
         "a SELECT returning every row whose value equals the largest or smallest: WHERE <column> "
         "= (SELECT MAX(<column>) FROM ...) or MIN. Never ORDER BY ... LIMIT 1. Use a measure "
-        "(a count, amount, price, score, date or age), not an id or code, and prefer one "
-        "where several rows share the top or bottom value.",
-        "The query returns every row tied for the top (or bottom) value: say that all tied ones "
-        "are wanted.",
+        "(a count, amount, price, score, date or age), never an id, code or text column such "
+        "as a name, and prefer one where several rows share the top or bottom value. Name the "
+        "columns to return.",
+        "The query returns every row tied for the top (or bottom) value: make clear that all "
+        "of them are wanted, in natural words; vary the wording.",
         _ties,
     ),
     "anti_join": Pattern(
         "a SELECT of rows from one table that have no related row meeting a condition in another "
         "table: FROM one table WHERE <key> NOT IN (SELECT <foreign key> FROM other table WHERE "
-        "<a condition with a value from the sample rows>). No joins in the outer query.",
-        "The query finds rows with no related row meeting the condition at all: say 'never', "
-        "'no ... at all' or 'none'.",
+        "<a condition on another column of that table, with a value from the sample rows>). "
+        "No joins in the outer query.",
+        "The query finds rows with no related row meeting the condition at all: make that "
+        "clear in natural words (for example 'never', 'not a single', 'none').",
         _anti_join,
         canonical=_not_exists,
     ),
     "date_range": Pattern(
         "a SELECT filtering one of the date-time columns listed below on whole days: <column> "
         ">= 'YYYY-MM-DD' AND <column> < 'YYYY-MM-DD' (the upper day excluded), with dates near "
-        "those in the sample rows.",
+        "those in the sample rows. Vary the span: one day, a few days, a whole month or a "
+        "whole year.",
         "The range ends just before the upper date: state the first day and the last day "
-        "included (the day before the upper date), or 'on <day>' if they are the same day. "
-        "Write the dates as YYYY-MM-DD.",
+        "included (the day before the upper date), or 'on <day>' if they are the same day, "
+        "inside a natural sentence (for example 'placed on 2025-03-02' or 'between 2025-03-01 "
+        "and 2025-03-31'). Write the dates as YYYY-MM-DD.",
         _date_range,
         "datetimes",
     ),
@@ -456,6 +570,8 @@ def verify_read(db: Path, sql: str, pattern: str) -> VerifiedRead | str:
     problem = habit_problem(target)
     if problem:
         return problem
+    if pattern == "ties" and _ties_over_text(db, target):
+        return "ties over a text column"
     try:
         result = run_read(db, target)
     except ReadRefused as exc:
@@ -516,8 +632,9 @@ No comments and no explanations."""
 QUESTION_SYSTEM = """You write the user's question that a SQL query answers.
 Rules: one line of plain English, as a person who does not know SQL would type it. State every
 value the query uses exactly as written in it (names, numbers, dates, text). Do not write SQL.
-Name tables and columns in plain words where you can, and name every column the query returns
-(for example "give their id, last name and first name"). {hint} Reply with the question only."""
+Name tables and columns in plain words, never as identifiers (say "aircraft id", not
+"Aircraft_ID"), and name every column the query returns (for example "give their id, last
+name and first name"). {hint} Reply with the question only."""
 
 ROUND_TRIP_SYSTEM = """You translate a user's request about a SQLite database into SQL.
 Reply with exactly one line: SQL: <one SQLite query on a single line>"""
@@ -641,6 +758,8 @@ def _one(
     ).strip("\"'")
     if not question or _SQL_IN_TEXT.search(question):
         return drop("question empty or written as SQL", question)
+    if _SQL_WORDS.search(question):
+        return drop("question uses SQL words", question)
     if not values_grounded(question, _grounding_sql(pattern, verified)):
         return drop("values not in question", question)
     back = parse_statements(

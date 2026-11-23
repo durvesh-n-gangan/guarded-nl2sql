@@ -33,7 +33,7 @@ LEFT = (
     "SELECT c.name, count(o.id) FROM customers AS c LEFT JOIN orders AS o "
     "ON o.customer_id = c.id GROUP BY c.id"
 )
-NULLS = "SELECT city, count(*) FROM customers WHERE city IS NOT NULL GROUP BY city"
+NULLS = "SELECT name FROM customers WHERE city IS NULL"
 RATIO = "SELECT id, CAST(total AS REAL) / items FROM orders"
 TIES = "SELECT id FROM orders WHERE total = (SELECT max(total) FROM orders)"
 ANTI = (
@@ -64,10 +64,25 @@ def test_left_join_count_has_two_naive_variants() -> None:
     assert "COUNT(*)" in star
 
 
-def test_null_filter_naive_drops_the_null_test() -> None:
-    (naive,) = naive_variants("null_filter", NULLS)
-    assert "NULL" not in naive.upper()
+def test_null_filter_naive_compares_with_the_empty_string() -> None:
+    # pilot review (23 Nov): dropping the test is not a slip people make; mle-reviewer:
+    # "= NULL" returns nothing whatever the data; the real slip is the empty string
+    (naive,) = naive_variants(
+        "null_filter", "SELECT city, count(*) FROM customers WHERE city IS NOT NULL GROUP BY city"
+    )
+    assert "city <> ''" in naive
+    assert "IS NOT NULL" not in naive
     assert "GROUP BY city" in naive
+    (eq,) = naive_variants("null_filter", "SELECT name FROM customers WHERE city IS NULL")
+    assert eq == "SELECT name FROM customers WHERE city = ''"
+
+
+NOT_YORK = "SELECT name FROM customers WHERE (city <> 'York' OR city IS NULL)"
+
+
+def test_null_filter_naive_forgets_the_missing_values_of_a_not_equal() -> None:
+    (naive,) = naive_variants("null_filter", NOT_YORK)
+    assert naive == "SELECT name FROM customers WHERE (city <> 'York')"
 
 
 def test_ratio_naive_divides_integers() -> None:
@@ -75,6 +90,35 @@ def test_ratio_naive_divides_integers() -> None:
     assert naive == "SELECT id, total / items FROM orders"
     (times,) = naive_variants("ratio", "SELECT total * 1.0 / items FROM orders")
     assert times == "SELECT total / items FROM orders"
+
+
+def test_a_min_ties_naive_skips_nulls() -> None:
+    # mle-reviewer: ASC puts NULLs first, so the difference would come from NULLs, not ties
+    (low,) = naive_variants(
+        "ties", "SELECT id FROM orders WHERE total = (SELECT min(total) FROM orders)"
+    )
+    assert low == "SELECT id FROM orders WHERE NOT total IS NULL ORDER BY total ASC LIMIT 1"
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT id FROM orders WHERE items = 3 AND total = (SELECT max(total) FROM orders)",
+        "SELECT id FROM orders WHERE total = (SELECT max(total) FROM orders WHERE items = 3)",
+        "SELECT id FROM orders WHERE total = (SELECT max(total) FROM customers)",
+    ],
+)
+def test_a_ties_bound_over_other_rows_is_not_the_pattern(sql: str) -> None:
+    # mle-reviewer: the naive would differ for a reason other than ties
+    assert naive_variants("ties", sql) == []
+
+
+def test_a_ties_bound_over_the_same_filtered_rows_is_the_pattern() -> None:
+    sql = (
+        "SELECT o.id FROM orders AS o WHERE o.items = 3 "
+        "AND o.total = (SELECT max(total) FROM orders WHERE items = 3)"
+    )
+    assert naive_variants("ties", sql) != []
 
 
 def test_ties_naive_takes_one_row() -> None:
@@ -90,16 +134,68 @@ def test_anti_join_naive_joins_and_negates_the_condition() -> None:
     (naive,) = naive_variants("anti_join", ANTI)
     # the outer table's columns are qualified, so the joined table cannot make them ambiguous
     assert naive.startswith(
-        "SELECT DISTINCT customers.name FROM customers JOIN orders AS anti_t "
-        "ON customers.id = anti_t.customer_id"
+        "SELECT DISTINCT customers.name FROM customers JOIN orders "
+        "ON customers.id = orders.customer_id"
     )
-    assert "NOT anti_t.total = 30" in naive
+    assert "NOT orders.total = 30" in naive
 
 
-def test_date_range_naive_ends_on_the_last_day_without_its_times() -> None:
+def test_an_anti_join_on_the_same_table_gets_a_second_alias() -> None:
+    sql = (
+        "SELECT name FROM customers WHERE id NOT IN (SELECT id FROM customers WHERE city = 'York')"
+    )
+    canonical = PATTERNS["anti_join"].canonical
+    assert canonical is not None
+    assert (
+        "NOT EXISTS(SELECT 1 FROM customers AS customers_2 WHERE customers_2.id = customers.id"
+        in canonical(sql)
+    )
+    (naive,) = naive_variants("anti_join", sql)
+    assert "JOIN customers AS customers_2 ON customers.id = customers_2.id" in naive
+
+
+def test_an_anti_join_whose_condition_only_fixes_the_key_is_not_the_pattern() -> None:
+    # pilot review: "chip_model = Model_name AND chip_model = 'X5'" teaches nothing
+    sql = (
+        "SELECT name FROM customers WHERE id NOT IN (SELECT customer_id FROM orders "
+        "WHERE customer_id = 3)"
+    )
+    assert naive_variants("anti_join", sql) == []
+
+
+def test_date_range_naive_is_a_between_that_misses_the_last_days_times() -> None:
     (naive,) = naive_variants("date_range", DATES)
-    assert "placed_at <= '2025-03-02'" in naive
+    assert "placed_at BETWEEN '2025-03-01' AND '2025-03-02'" in naive
     assert "'2025-03-03'" not in naive
+
+
+def test_a_one_day_range_naive_compares_with_the_day() -> None:
+    one = "SELECT id FROM orders WHERE placed_at >= '2025-03-02' AND placed_at < '2025-03-03'"
+    (naive,) = naive_variants("date_range", one)
+    assert naive == "SELECT id FROM orders WHERE placed_at = '2025-03-02'"
+
+
+def test_a_left_join_count_grouped_by_a_non_key_is_not_the_pattern() -> None:
+    # pilot review: GROUP BY Issue_Date merged volumes sharing a date
+    sql = (
+        "SELECT c.city, count(o.id) FROM customers AS c LEFT JOIN orders AS o "
+        "ON o.customer_id = c.id GROUP BY c.city"
+    )
+    assert naive_variants("left_join_count", sql) == []
+    # mle-reviewer: a parent column in the ON clause that is a filter, not the key
+    filtered = (
+        "SELECT c.city, count(o.id) FROM customers AS c LEFT JOIN orders AS o "
+        "ON o.customer_id = c.id AND c.city = 'York' GROUP BY c.city"
+    )
+    assert naive_variants("left_join_count", filtered) == []
+
+
+def test_a_date_range_under_an_or_is_not_the_pattern() -> None:
+    sql = (
+        "SELECT id FROM orders WHERE (placed_at >= '2025-03-01' OR items = 3) "
+        "AND placed_at < '2025-03-03'"
+    )
+    assert naive_variants("date_range", sql) == []
 
 
 @pytest.mark.parametrize(
@@ -261,6 +357,31 @@ def test_a_real_marker_inside_the_numerator_is_removed() -> None:
     assert naive == "SELECT total * 100 / items FROM orders"
 
 
+def test_ties_over_a_text_column_are_dropped(shop: Path) -> None:
+    # pilot review: "highest alphabetical order" is not a measure
+    text = "SELECT id FROM customers WHERE name = (SELECT max(name) FROM customers)"
+    assert verify_read(shop, text, "ties") == "ties over a text column"
+    dates = "SELECT id FROM orders WHERE placed_at = (SELECT max(placed_at) FROM orders)"
+    assert verify_read(shop, dates, "ties") != "ties over a text column"
+
+
+def test_the_null_and_not_equal_gold_is_kept(shop: Path) -> None:
+    verified = verify_read(shop, NOT_YORK, "null_filter")
+    assert not isinstance(verified, str), verified
+    assert sorted(verified.result.rows) == [("Ann",), ("Bob",)]
+
+
+def test_a_question_that_says_null_is_dropped(root: Path) -> None:
+    sql = NULLS
+    for q in ("Which customers have a null city? Give the name.",
+              "Give the names of customers whose city is Nulls."):  # fmt: skip
+        teacher = ScriptedTeacher([sql], {sql: q}, {q: f"SQL: {sql}"})
+        out = root / "out"
+        for f in out.glob("*") if out.exists() else []:
+            f.unlink()
+        assert run(root, teacher, "null_filter")["dropped"] == {"question uses SQL words": 1}
+
+
 def test_select_star_is_not_a_target(shop: Path) -> None:
     star = "SELECT * FROM orders WHERE total = (SELECT max(total) FROM orders)"
     assert verify_read(shop, star, "ties") == "select star"
@@ -284,10 +405,10 @@ def test_the_anti_join_gold_is_not_exists(shop: Path) -> None:
     verified = verify_read(shop, ANTI, "anti_join")
     assert not isinstance(verified, str), verified
     assert (
-        "NOT EXISTS(SELECT 1 FROM orders AS anti_t WHERE anti_t.customer_id = customers.id"
-        in verified.target
+        "NOT EXISTS(SELECT 1 FROM orders WHERE orders.customer_id = customers.id" in verified.target
     )
     assert "NOT IN" not in verified.target
+    assert "anti_t" not in verified.target
     assert verified.naive[0].startswith("SELECT DISTINCT customers.name FROM customers JOIN")
 
 
@@ -309,13 +430,13 @@ def test_not_exists_leaves_a_nested_subquery_alone() -> None:
     # broke the gold or, when the name also exists in the anti table, changed its meaning
     sql = (
         "SELECT name FROM customers WHERE id NOT IN (SELECT customer_id FROM orders "
-        "WHERE customer_id IN (SELECT id FROM customers WHERE city = 'York'))"
+        "WHERE total = 30 AND customer_id IN (SELECT id FROM customers WHERE city = 'York'))"
     )
     canonical = PATTERNS["anti_join"].canonical
     assert canonical is not None
     target = canonical(sql)
     assert "(SELECT id FROM customers WHERE city = 'York')" in target
-    assert "anti_t.customer_id IN" in target
+    assert "orders.customer_id IN" in target
     (naive,) = naive_variants("anti_join", sql)
     assert "(SELECT id FROM customers WHERE city = 'York')" in naive
 
