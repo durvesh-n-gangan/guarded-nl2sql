@@ -71,7 +71,7 @@ def sign_test(gained: int, lost: int) -> float:
     if n == 0:
         return 1.0
     k = min(gained, lost)
-    return min(1.0, 2 * sum(comb(n, i) for i in range(k + 1)) / 2**n)
+    return float(min(1.0, 2 * sum(comb(n, i) for i in range(k + 1)) / 2**n))
 
 
 def main() -> int:
@@ -93,7 +93,8 @@ def main() -> int:
         f"{after_path.relative_to(REPO)} {sha(after_path)[:16]}.",
         "Development-set numbers are optimistic (PLAN.md §5); the sealed set decides.",
         "",
-        f"| pattern | engine | items | {args.before} | {args.after} | gained | lost | sign test p |",
+        f"| pattern | engine | items | {args.before} | {args.after} | gained | lost "
+        "| sign test p |",
         "|---|---|---|---|---|---|---|---|",
     ]
     changes: list[str] = []
