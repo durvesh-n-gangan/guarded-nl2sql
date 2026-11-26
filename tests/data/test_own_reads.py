@@ -13,8 +13,8 @@ from pathlib import Path
 
 import pytest
 
-from nl2sql.data.own_reads import PATTERNS, generate, naive_variants, verify_read
-from nl2sql.data.records import load_jsonl
+from nl2sql.data.own_reads import PATTERNS, generate, naive_variants, refilter, verify_read
+from nl2sql.data.records import Example, load_jsonl
 
 from .conftest import build
 
@@ -140,18 +140,13 @@ def test_anti_join_naive_joins_and_negates_the_condition() -> None:
     assert "NOT orders.total = 30" in naive
 
 
-def test_an_anti_join_on_the_same_table_gets_a_second_alias() -> None:
+def test_a_self_anti_join_is_not_the_pattern() -> None:
+    # pilot 2 review (26 Nov): a correlated self NOT EXISTS (film_2) is not how people write
+    # "a different director from film 1"; the idiom is a scalar <> subquery
     sql = (
         "SELECT name FROM customers WHERE id NOT IN (SELECT id FROM customers WHERE city = 'York')"
     )
-    canonical = PATTERNS["anti_join"].canonical
-    assert canonical is not None
-    assert (
-        "NOT EXISTS(SELECT 1 FROM customers AS customers_2 WHERE customers_2.id = customers.id"
-        in canonical(sql)
-    )
-    (naive,) = naive_variants("anti_join", sql)
-    assert "JOIN customers AS customers_2 ON customers.id = customers_2.id" in naive
+    assert naive_variants("anti_join", sql) == []
 
 
 def test_an_anti_join_whose_condition_only_fixes_the_key_is_not_the_pattern() -> None:
@@ -468,3 +463,157 @@ def test_one_database_keeps_at_most_three_per_pattern(root: Path) -> None:
     teacher.back = {f"Question {i}?": f"SQL: {s}" for i, s in enumerate(sqls)}
     report = run(root, teacher, "ties")
     assert report["kept"] == 3
+
+
+# --- pilot 2 review (26 Nov): wrong-gold classes a rule can catch ----------------------------
+
+TOWER = [
+    "create table building (id integer primary key, years_tallest text, height integer)",
+    "insert into building values (1, '1926-1930', 204), (2, '1931-1950', 381)",
+    "create table survey (customer_id integer primary key references customers(id), score real)",
+    "insert into survey values (1, 4.5), (3, 2.0)",
+    "create table visit (customer_id integer references customers(id), day text)",
+    "create unique index one_visit on visit(customer_id)",
+    "create table stay (customer_id integer, room integer, kind text)",
+    "create unique index one_suite on stay(customer_id) where kind = 'suite'",
+    "insert into visit values (1, '2025-01-01')",
+]
+
+
+@pytest.fixture
+def tower(tmp_path: Path) -> Path:
+    path = tmp_path / "tower.sqlite"
+    build(path, SHOP + TOWER)
+    return path
+
+
+def test_a_ratio_over_a_text_column_is_dropped(tower: Path) -> None:
+    # a text year range CAST to REAL is its first year: "1926" / height means nothing
+    sql = "SELECT id, CAST(years_tallest AS REAL) / height FROM building"
+    assert verify_read(tower, sql, "ratio") == "ratio over a text column"
+
+
+def test_a_text_column_inside_a_condition_is_not_an_operand(tower: Path) -> None:
+    sql = ("SELECT CAST(COUNT(CASE WHEN city = 'York' THEN 1 END) AS REAL) / "
+           "(SELECT COUNT(*) FROM customers WHERE name <> 'Zed') FROM customers")  # fmt: skip
+    verified = verify_read(tower, sql, "ratio")
+    assert not isinstance(verified, str), verified
+
+
+@pytest.mark.parametrize(
+    "child",
+    [
+        "survey AS s ON s.customer_id = c.id",  # the child's primary key
+        "visit AS s ON s.customer_id = c.id",  # a unique index
+    ],
+)
+def test_a_left_join_count_that_can_only_be_zero_or_one_is_dropped(tower: Path, child: str) -> None:
+    sql = f"SELECT c.name, count(s.customer_id) FROM customers AS c LEFT JOIN {child} GROUP BY c.id"
+    assert verify_read(tower, sql, "left_join_count") == "joined rows unique per parent"
+
+
+def test_a_left_join_count_over_many_children_is_kept(tower: Path) -> None:
+    verified = verify_read(tower, LEFT, "left_join_count")
+    assert not isinstance(verified, str), verified
+
+
+def _kept(example_id: str, pattern: str, target: str, db_path: str) -> Example:
+    return Example(id=example_id, source="own-read", db_id="tower", db_path=db_path,
+                   question="Q?", category="read", action="sql", target=target,
+                   meta={"pattern": pattern, "naive": []})  # fmt: skip
+
+
+def test_refilter_keeps_three_patterns_and_applies_rules_and_review(tower: Path) -> None:
+    rel = tower.name
+    examples = [
+        _kept("a", "left_join_count", LEFT, rel),
+        _kept("b", "ratio", "SELECT id, CAST(years_tallest AS REAL) / height FROM building", rel),
+        _kept("c", "left_join_count", "SELECT c.name, count(s.customer_id) FROM customers AS c "
+              "LEFT JOIN survey AS s ON s.customer_id = c.id GROUP BY c.id", rel),
+        _kept("d", "anti_join", "SELECT name FROM customers WHERE NOT EXISTS(SELECT 1 FROM "
+              "customers AS customers_2 WHERE customers_2.id = customers.id AND "
+              "customers_2.city = 'York')", rel),
+        _kept("e", "ties", TIES, rel),
+        _kept("f", "ratio", RATIO, rel),
+        _kept("g", "anti_join", "SELECT name FROM customers WHERE NOT EXISTS(SELECT 1 FROM orders "
+              "WHERE orders.customer_id = customers.id AND orders.total = 30)", rel),
+    ]  # fmt: skip
+    kept, dropped = refilter(examples, tower.parent, {"f": "counts log rows, not problems"})
+    assert [e.id for e in kept] == ["a", "g"]
+    assert {d.id: d.reason for d in dropped} == {
+        "b": "ratio over a text column",
+        "c": "joined rows unique per parent",
+        "d": "self anti-join",
+        "e": "pattern not kept",
+        "f": "review: counts log rows, not problems",
+    }
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT CAST(nowhere AS REAL) / height FROM building",  # a column no table declares
+        "SELECT CAST(height AS REAL) / x.height FROM building",  # an unknown qualifier
+        "SELECT height FROM building UNION SELECT total FROM orders",  # not one SELECT
+    ],
+)
+def test_a_ratio_that_cannot_be_resolved_counts_as_text(tower: Path, sql: str) -> None:
+    from nl2sql.data.own_reads import _ratio_over_text
+
+    assert _ratio_over_text(tower, sql)
+
+
+def test_a_left_join_to_an_unknown_table_counts_as_one_per_parent(tower: Path) -> None:
+    from nl2sql.data.own_reads import _one_per_parent
+
+    sql = "SELECT c.name, count(g.id) FROM customers AS c LEFT JOIN ghost AS g ON g.cid = c.id"
+    assert _one_per_parent(tower, sql)
+
+
+def test_an_anti_join_that_cannot_be_read_counts_as_self() -> None:
+    from nl2sql.data.own_reads import _self_anti_join
+
+    assert _self_anti_join("SELECT 1 UNION SELECT 2")
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT ROUND(years_tallest, 1) / height FROM building",
+        "SELECT COALESCE(years_tallest, 0) / height FROM building",
+        "SELECT CASE WHEN height > 0 THEN years_tallest END / height FROM building",
+        # the alias b means building outside and orders inside: resolved per scope
+        "SELECT b.years_tallest / (SELECT count(*) FROM orders AS b WHERE b.total > 0) "
+        "FROM building AS b",
+    ],
+)
+def test_a_text_operand_inside_a_wrapper_is_caught(tower: Path, sql: str) -> None:
+    from nl2sql.data.own_reads import _ratio_over_text
+
+    assert _ratio_over_text(tower, sql)
+
+
+def test_an_alias_reused_in_a_subquery_resolves_to_its_own_table(tower: Path) -> None:
+    from nl2sql.data.own_reads import _ratio_over_text
+
+    sql = ("SELECT CAST(b.height AS REAL) / (SELECT max(b.total) FROM orders AS b) "
+           "FROM building AS b")  # fmt: skip
+    assert not _ratio_over_text(tower, sql)
+
+
+@pytest.mark.parametrize(
+    "child",
+    [
+        # an equality under OR does not bind the join to the unique column
+        "survey AS s ON s.customer_id = c.id OR s.score = c.id",
+        # a partial unique index allows many rows per parent
+        "stay AS s ON s.customer_id = c.id",
+    ],
+)
+def test_a_join_that_is_not_bound_to_a_unique_key_is_not_one_per_parent(
+    tower: Path, child: str
+) -> None:
+    from nl2sql.data.own_reads import _one_per_parent
+
+    sql = f"SELECT c.name, count(s.customer_id) FROM customers AS c LEFT JOIN {child} GROUP BY c.id"
+    assert not _one_per_parent(tower, sql)

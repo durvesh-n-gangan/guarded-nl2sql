@@ -107,3 +107,67 @@ naturalness. Nothing has been added to training.
   - A `film_2` self NOT EXISTS where the idiom is a scalar `<>`.
   - A needless subquery in one ratio gold.
 - Every left_join question ends with an "including those with none" cue.
+
+# Three patterns, filtered (user, 26 Nov: "Keep 3 patterns, fix")
+
+There was no regeneration: pilot 2's kept file (sha256 a01b6991…) was filtered again by the
+stage `own_reads_filter` (data/work/own_reads_filtered*, gitignored). Only anti_join,
+left_join_count and ratio were kept. The stage applied:
+
+1. Three new rules in verify_read:
+   - "ratio over a text column": an operand is text-affinity, unknown, or unreadable.
+   - "joined rows unique per parent": the left-joined columns cover the child's primary key or a
+     non-partial unique index.
+   - "self anti-join".
+2. The drops from a full agent review of the 132 survivors of step 1. Five reviewers took
+   26-27 examples each, judged from executor results and ran no SQL. They dropped 36 (wrong 13,
+   unnatural 22, degenerate 1). The drops are in review/own_reads_drops.jsonl, committed;
+   35 apply, because the stricter text rule already drops one.
+
+| pattern | pilot 2 kept | after rules | after review | needed |
+|---|---|---|---|---|
+| anti_join | 52 | 51 | 33 | 30 |
+| left_join_count | 51 | 47 | 42 | 30 |
+| ratio | 35 | 32 | 20 | 30 |
+
+Total 95 on 56 databases.
+
+## Exit check (recorded in BUILD_STATE before it ran)
+
+- At least 30 per pattern: **FAIL**. ratio has 20.
+- A fresh independent review (seed 2, 10 per pattern, 30 examples). The reviewer ran no SQL. The
+  sample was drawn before the last rule fix, so 1 of the 30 (railway ratio) has since been
+  dropped by the text rule: its operands are derived-table columns, which the rule treats as
+  unknown, and the reviewer had called it non-canonical.
+  - Correct **30/30**, pass; no pattern below 8/10.
+  - Realistic naive **30/30**, pass.
+  - Natural **20/30**, needed 24: **FAIL**. By pattern: left_join_count 9/10, ratio 6/10,
+    anti_join 5/10.
+  - Canonical 27/30.
+- Naturalness problems the reviewer named:
+  - quoted literals ('Grondzeiler', 'AKW', 'Chevrolet House');
+  - raw schema wording ("catalog level name");
+  - an arbitrary id ("faculty member with ID 1082");
+  - the cue "as a decimal";
+  - every left_join question uses one template ("..., even those without any ...");
+  - one near-duplicate pair.
+
+Overall: **the exit check fails** on the ratio count and on naturalness. Correctness, which is
+what failed in both pilots, now passes. Nothing has been added to training yet.
+
+Reviews of the code:
+- security-reviewer: PASS. Fixed: helpers fail closed on `_NotPattern`; a missing or malformed
+  drops file stops the stage; an unknown column or table counts as text or unique.
+- mle-reviewer: APPROVE WITH WARNINGS. Fixed:
+  - final_v3 adds examples by id, not by source;
+  - drop ids are checked against the source, which must have the reviewed sha;
+  - duplicate drop ids are refused, and applied drops are counted;
+  - operands inside wrappers (ROUND, COALESCE, CASE values) are caught;
+  - aliases are resolved per scope;
+  - join keys come only from top-level AND terms;
+  - partial and expression indexes are ignored;
+  - validation is checked byte-identical, and the validation-database check uses base_db.
+- Not taken (LOW):
+  - lru_cache is keyed on the path;
+  - the LEFT JOIN ... IS NULL anti-join form is not covered;
+  - there is no test of the build stages themselves (scripts are outside the coverage gate).

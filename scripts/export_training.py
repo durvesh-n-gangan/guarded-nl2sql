@@ -28,11 +28,13 @@ def main() -> int:
     import argparse
 
     parser = argparse.ArgumentParser()
-    parser.add_argument("--round", type=int, choices=(1, 2), default=1,
-                        help="2: data/final_v2 -> data/kaggle_v2 (slice 4.7, PLAN §5 mix change)")
+    parser.add_argument("--round", type=int, choices=(1, 2, 3), default=1,
+                        help="2: data/final_v2 -> data/kaggle_v2 (slice 4.7, PLAN §5 mix change); "
+                        "3: data/final_v3 -> data/kaggle_v3 (slice 4.8, own reads)")
     args = parser.parse_args()
-    src, out = ((DATA / "final", DATA / "kaggle") if args.round == 1
-                else (DATA / "final_v2", DATA / "kaggle_v2"))  # fmt: skip
+    src, out = {1: (DATA / "final", DATA / "kaggle"),
+                2: (DATA / "final_v2", DATA / "kaggle_v2"),
+                3: (DATA / "final_v3", DATA / "kaggle_v3")}[args.round]  # fmt: skip
     manifest = export(src, DATA, out, seed=SEED, drop_share=DROP_SHARE,
                       heldout_size=HELDOUT)  # fmt: skip
     # The notebooks import the project's pure-Python helpers from the uploaded folder (4.2).

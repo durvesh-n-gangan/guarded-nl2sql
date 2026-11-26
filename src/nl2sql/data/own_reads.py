@@ -25,10 +25,12 @@ from __future__ import annotations
 import datetime as dt
 import json
 import re
+import sqlite3
 import time
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -278,6 +280,117 @@ def _ties(sql: str) -> list[str]:
     return [_render(naive.order_by(ordered).limit(1))]
 
 
+@lru_cache(maxsize=256)
+def _declared(db: Path) -> dict[str, dict[str, str]]:
+    """Declared column types by table, both lower-cased (schema only, no generated SQL)."""
+    con = _open(db)
+    try:
+        query = "select name from sqlite_master where type = 'table' and name not like 'sqlite_%'"
+        names = [str(r[0]) for r in con.execute(query)]
+        return {n.lower(): {str(r[1]).lower(): str(r[2] or "").upper()
+                            for r in con.execute(f"pragma table_info({_q(n)})")}
+                for n in names}  # fmt: skip
+    finally:
+        con.close()
+
+
+@lru_cache(maxsize=256)
+def _unique_sets(db: Path, table: str) -> tuple[frozenset[str], ...]:
+    """The primary key and every unique index of a table, as sets of lower-cased columns."""
+    con = _open(db)
+    try:
+        info = con.execute(f"pragma table_info({_q(table)})").fetchall()
+        sets = [frozenset(str(r[1]).lower() for r in info if int(r[5]) > 0)]
+        for index in con.execute(f"pragma index_list({_q(table)})").fetchall():
+            if int(index[2]) and not int(index[4]):  # unique, not partial
+                cols = con.execute(f"pragma index_info({_q(str(index[1]))})").fetchall()
+                if all(r[2] is not None for r in cols):  # not an index on an expression
+                    sets.append(frozenset(str(r[2]).lower() for r in cols))
+        return tuple(x for x in sets if x)
+    finally:
+        con.close()
+
+
+def _text_affinity(declared: str) -> bool:
+    """SQLite's rule: INT wins, then CHAR, CLOB or TEXT give text affinity."""
+    return "INT" not in declared and any(t in declared for t in ("CHAR", "CLOB", "TEXT"))
+
+
+def _is_operand(col: exp.Column, div: exp.Div) -> bool:
+    """The column's value enters the division: not inside a comparison, a CASE condition or
+    a COUNT, which use the column without computing with it (mle-reviewer: wrappers such as
+    ROUND or COALESCE still count)."""
+    node: Any = col
+    while node is not div and node.parent is not None:
+        parent = node.parent
+        if isinstance(parent, (exp.Predicate, exp.Count, exp.Where)):
+            return False
+        if isinstance(parent, exp.If) and parent.args.get("this") is node:
+            return False
+        node = parent
+    return True
+
+
+def _owners(col: exp.Column) -> list[str]:
+    """The tables a column can belong to, from its own query outwards (aliases per scope);
+    [] when nothing in scope matches its qualifier."""
+    scope = col.find_ancestor(exp.Select)
+    while scope is not None:
+        tables = {(t.alias or t.name).lower(): t.name.lower() for t in scope.find_all(exp.Table)
+                  if t.find_ancestor(exp.Select) is scope}  # fmt: skip
+        if not col.table:
+            return list(tables.values())
+        if col.table.lower() in tables:
+            return [tables[col.table.lower()]]
+        scope = scope.find_ancestor(exp.Select)
+    return []
+
+
+def _ratio_over_text(db: Path, sql: str) -> bool:
+    """A division whose operand is a text column (pilot 2 review, 26 Nov: a text year range
+    CAST to REAL is its first year, and dividing it by a height means nothing). A column that
+    no table in scope declares is unknown, and unreadable SQL counts as text (fail closed)."""
+    try:
+        root = _top_select(sql)
+        types = _declared(db)
+    except (_NotPattern, SqlglotError, sqlite3.Error, StopIteration):
+        return True
+    for div in root.find_all(exp.Div):
+        for col in div.find_all(exp.Column):
+            if not _is_operand(col, div):
+                continue
+            declared = [types[t][col.name.lower()] for t in _owners(col)
+                        if col.name.lower() in types.get(t, {})]  # fmt: skip
+            if not declared or any(_text_affinity(d) for d in declared):
+                return True
+    return False
+
+
+def _one_per_parent(db: Path, sql: str) -> bool:
+    """A left-joined table whose join columns cover its primary key or a unique index, so
+    each parent has at most one row and the count is only 0 or 1 (pilot 2 review, 26 Nov).
+    Unreadable counts as unique (fail closed)."""
+    try:
+        root = _top_select(sql)
+        for join in root.args.get("joins") or []:
+            on = join.args.get("on")
+            if join.args.get("side") != "LEFT" or not isinstance(join.this, exp.Table) or not on:
+                continue
+            name = (join.this.alias or join.this.name).lower()
+            # top-level AND terms only: an equality under OR does not bind the join
+            terms = list(on.flatten()) if isinstance(on, exp.And) else [on]
+            keys = {c.name.lower() for eq in terms if isinstance(eq, exp.EQ)
+                    for c in (eq.this, eq.expression)
+                    if isinstance(c, exp.Column) and c.table.lower() == name}  # fmt: skip
+            if join.this.name.lower() not in _declared(db):
+                return True  # an unknown table cannot be shown to have many rows per parent
+            if any(u <= keys for u in _unique_sets(db, join.this.name)):
+                return True
+    except (_NotPattern, SqlglotError, sqlite3.Error, StopIteration, ValueError):
+        return True
+    return False
+
+
 def _ties_over_text(db: Path, sql: str) -> bool:
     """The extreme is a text value that is not a date ("highest alphabetical order" is not a
     measure; pilot review, 23 Nov). The bound is read through the executor; a bound that
@@ -329,6 +442,8 @@ def _anti_join(sql: str) -> list[str]:
                 or not _restricts(sub, inner_where.this)):  # fmt: skip
             continue
         inner_table = _from_table(sub)
+        if inner_table.name.lower() == outer_table.name.lower():
+            continue  # self anti-join: the idiom is a scalar <> subquery (pilot 2 review)
         inner = inner_table.alias or inner_table.name
         joined, ref = _anti_ref(inner_table, outer)
         naive = root.copy()
@@ -572,6 +687,10 @@ def verify_read(db: Path, sql: str, pattern: str) -> VerifiedRead | str:
         return problem
     if pattern == "ties" and _ties_over_text(db, target):
         return "ties over a text column"
+    if pattern == "ratio" and _ratio_over_text(db, target):
+        return "ratio over a text column"
+    if pattern == "left_join_count" and _one_per_parent(db, target):
+        return "joined rows unique per parent"
     try:
         result = run_read(db, target)
     except ReadRefused as exc:
@@ -795,3 +914,61 @@ def _one(
         used_tables=tuple(sorted(d.tables_read - d.cte_names)),
         meta={"pattern": pattern, "naive": list(verified.naive), "round_trip_sql": back[0]},
     )
+
+
+# Pilot 2 (26 Nov) kept too few or flawed null-filter, date-range and tie examples; the user
+# chose "Keep 3 patterns, fix" (PLAN.md §5 changed with the user's agreement).
+KEPT_PATTERNS = ("anti_join", "left_join_count", "ratio")
+
+
+def _self_anti_join(sql: str) -> bool:
+    """The anti-join reads the outer query's own table (NOT EXISTS or NOT IN form). A query
+    that cannot be read this way counts as one (fail closed; security-reviewer)."""
+    try:
+        return _reads_own_table(sql)
+    except (_NotPattern, SqlglotError, StopIteration, AttributeError):
+        return True
+
+
+def _reads_own_table(sql: str) -> bool:
+    root = _top_select(sql)
+    outer = _from_table(root).name.lower()
+    where = root.args.get("where")
+    for neg in where.find_all(exp.Not) if where else []:
+        sub = neg.this.this if isinstance(neg.this, exp.Exists) else neg.this.args.get("query")
+        if isinstance(sub, exp.Subquery):
+            sub = sub.this
+        if isinstance(sub, exp.Select) and _from_table(sub).name.lower() == outer:
+            return True
+    return False
+
+
+def refilter(
+    examples: Sequence[Example],
+    data_root: Path,
+    review_drops: Mapping[str, str],
+    patterns: Sequence[str] = KEPT_PATTERNS,
+) -> tuple[list[Example], list[Dropped]]:
+    """Kept own reads checked again by the rules pilot 2's review led to, then the review's own
+    drops (wrong golds no rule catches), keeping only the given patterns."""
+    kept: list[Example] = []
+    dropped: list[Dropped] = []
+    for e in examples:
+        pattern = str(e.meta.get("pattern"))
+        db = data_root / e.db_path
+        reason = ""
+        if pattern not in patterns:
+            reason = "pattern not kept"
+        elif pattern == "ratio" and _ratio_over_text(db, e.target):
+            reason = "ratio over a text column"
+        elif pattern == "left_join_count" and _one_per_parent(db, e.target):
+            reason = "joined rows unique per parent"
+        elif pattern == "anti_join" and _self_anti_join(e.target):
+            reason = "self anti-join"
+        elif e.id in review_drops:
+            reason = f"review: {review_drops[e.id]}"
+        if reason:
+            dropped.append(Dropped(e.id, e.db_id, e.question, e.target, reason))
+        else:
+            kept.append(e)
+    return kept, dropped

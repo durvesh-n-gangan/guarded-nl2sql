@@ -188,6 +188,43 @@ def stage_own_reads(smoke: bool = False) -> dict[str, object]:
     return write_stage(WORK, name, kept, dropped, [FINAL_V2 / "train.jsonl"], extra, DATA)
 
 
+OWN_READS_DROPS = REPO / "review" / "own_reads_drops.jsonl"
+# pilot 2's output (results/own_reads_pilot_4.8.md), which the full review judged
+OWN_READS_SOURCE_SHA = "a01b6991a2faf8efa40fb92ab82b0edf85a33a3a135590e55ec6accf473181dd"
+
+
+def stage_own_reads_filter() -> dict[str, object]:
+    """Pilot 2's kept reads, three patterns, filtered again (user, 26 Nov: "Keep 3 patterns,
+    fix"): the new rules, then the full review's drops (review/own_reads_drops.jsonl)."""
+    from nl2sql.data.own_reads import KEPT_PATTERNS, refilter
+    from nl2sql.data.records import load_jsonl
+    from nl2sql.data.stage import write_stage
+    from nl2sql.evaluation.manifest import sha256_file
+
+    source = WORK / "own_reads.jsonl"
+    if not OWN_READS_DROPS.exists():  # the stage exists to apply it (security-reviewer)
+        raise SystemExit(f"missing {OWN_READS_DROPS.relative_to(REPO)}")
+    rows = [json.loads(line) for line in OWN_READS_DROPS.read_text().splitlines() if line.strip()]
+    if any(not row.get("id") or not row.get("reason") for row in rows):
+        raise SystemExit("every review drop needs an id and a reason")
+    drops = {row["id"]: row["reason"] for row in rows}
+    if len(drops) != len(rows):
+        raise SystemExit("a review drop id appears twice")
+    if sha256_file(source) != OWN_READS_SOURCE_SHA:  # the file the review judged
+        raise SystemExit(f"{source.name} is not the reviewed pilot 2 output")
+    examples = load_jsonl(source)
+    unknown = set(drops) - {e.id for e in examples}
+    if unknown:
+        raise SystemExit(f"review drops for unknown ids: {sorted(unknown)[:5]}")
+    kept, dropped = refilter(examples, DATA, drops)
+    inputs = [source, OWN_READS_DROPS]
+    by_pattern = dict(Counter(str(e.meta["pattern"]) for e in kept))
+    extra = {"patterns": list(KEPT_PATTERNS), "by_pattern": by_pattern,
+             "review_drops": len(drops),
+             "review_drops_applied": sum(d.reason.startswith("review: ") for d in dropped)}  # fmt: skip
+    return write_stage(WORK, "own_reads_filtered", kept, dropped, inputs, extra, DATA)
+
+
 MISSING_TARGET = 350
 MAX_PER_TABLE = 2
 CLARIFY_TARGET = 350
@@ -432,6 +469,66 @@ def stage_final(round_: int = 1) -> dict[str, object]:
     )
 
 
+FINAL_V3 = DATA / "final_v3"
+
+
+def stage_final_v3() -> dict[str, object]:
+    """Round 3 (slice 4.8, user 26 Nov: "Keep 3 patterns, fix"): round 2's train as it is plus
+    the filtered own reads, after the same leak check and a dedupe against round 2's train.
+    The validation file is copied byte for byte, so the held-out sample does not change."""
+    import shutil
+
+    from nl2sql import sample_dbs
+    from nl2sql.data.dedupe import dedupe
+    from nl2sql.data.records import load_jsonl
+    from nl2sql.data.schema_text import read_schema
+    from nl2sql.data.split import leak_check
+    from nl2sql.data.stage import write_stage
+    from nl2sql.evaluation.items import load_items
+    from nl2sql.evaluation.manifest import sha256_file
+
+    base = load_jsonl(FINAL_V2 / "train.jsonl")
+    own_path = WORK / "own_reads_filtered.jsonl"
+    own = load_jsonl(own_path)
+    dev = json.loads((SPIDER / "dev.json").read_text())
+    items = load_items(REPO / "eval" / "items" / "own_v1.jsonl")
+    table_sets = {e.db_id: {t.name.lower() for t in read_schema(DATA / e.db_path)} for e in own}
+    clean, leaks, leak_report = leak_check(
+        own, dev_dbs={r["db_id"] for r in dev}, dev_questions={r["question"] for r in dev},
+        own_questions=[i.question for i in items], own_dbs=set(sample_dbs.DATABASES),
+        own_tables={t.name.lower() for db in sample_dbs.DATABASES.values() for t in db.tables},
+        table_sets=table_sets)  # fmt: skip
+    from nl2sql.data.split import base_db
+
+    val_ids = {base_db(e) for e in load_jsonl(FINAL_V2 / "val.jsonl")}
+    on_val = [e for e in clean if base_db(e) in val_ids]
+    if on_val:
+        raise SystemExit(f"own reads on validation databases: {[e.id for e in on_val]}")
+    deduped, dup_dropped, dedupe_stats = dedupe(base + clean)
+    lost = {e.id for e in base} - {e.id for e in deduped}
+    if lost:
+        raise SystemExit(f"dedupe would drop round-2 examples: {sorted(lost)[:5]}")
+    base_ids = {e.id for e in base}
+    clean_ids = {e.id for e in clean} - base_ids  # by id, not by source (mle-reviewer)
+    added = [e for e in deduped if e.id in clean_ids]
+    train = base + added
+    FINAL_V3.mkdir(parents=True, exist_ok=True)
+    for name in ("val.jsonl", "val_stats.json"):
+        shutil.copyfile(FINAL_V2 / name, FINAL_V3 / name)
+        if sha256_file(FINAL_V3 / name) != sha256_file(FINAL_V2 / name):
+            raise SystemExit(f"{name} is not byte-identical to round 2")
+    extra = {"round": 3, "base": {"path": "data/final_v2/train.jsonl",
+                                  "sha256": sha256_file(FINAL_V2 / "train.jsonl"), "count": len(base)},
+             "own_reads": {"path": str(own_path.relative_to(REPO)), "sha256": sha256_file(own_path),
+                           "offered": len(own), "added": len(added), "leaks": len(leaks),
+                           "duplicates": len(dup_dropped),
+                           "by_pattern": dict(Counter(str(e.meta["pattern"]) for e in added))},
+             "leaks": leak_report, "dedupe": dedupe_stats,
+             "val_sha256": sha256_file(FINAL_V3 / "val.jsonl"),
+             "own_reads_filtered_stats": sha256_file(WORK / "own_reads_filtered_stats.json")}  # fmt: skip
+    return write_stage(FINAL_V3, "train", train, leaks + dup_dropped, [FINAL_V2 / "train.jsonl", own_path], extra, DATA)
+
+
 def _stats(path: Path) -> dict[str, object]:
     return dict(json.loads(path.read_text())) if path.exists() else {}
 
@@ -439,12 +536,14 @@ def _stats(path: Path) -> dict[str, object]:
 STAGES: dict[str, Callable[[], dict[str, object]]] = {
     "final": stage_final,
     "final_v2": lambda: stage_final(2),
+    "final_v3": stage_final_v3,
     "variants": stage_variants,
     "clarify_teacher": stage_clarify_teacher,
     "own_writes": stage_own_writes,
     "own_inserts": stage_own_inserts,
     "own_reads": stage_own_reads,
     "own_reads_smoke": lambda: stage_own_reads(smoke=True),
+    "own_reads_filter": stage_own_reads_filter,
     "spider": stage_spider,
     "gretel": stage_gretel,
     "dedupe": stage_dedupe,

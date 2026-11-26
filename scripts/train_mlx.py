@@ -97,14 +97,14 @@ def main() -> int:
     parser.add_argument("--learning-rate", type=float, default=None,
                         help="override the shared learning rate; the run gets its own folder, "
                         "mlx-<size>-lr<rate> (user's request, 19 Nov: the 1.5B spiked at 2e-4)")
-    parser.add_argument("--data-round", type=int, choices=(1, 2), default=1,
-                        help="2: train on data/kaggle_v2 into mlx-<size>-r2, same settings")
+    parser.add_argument("--data-round", type=int, choices=(1, 2, 3), default=1,
+                        help="2 or 3: train on data/kaggle_v<n> into mlx-<size>-r<n>, same settings")
     args = parser.parse_args()
     global DATA
-    if args.data_round == 2:
-        DATA = REPO / "data" / "kaggle_v2"
+    if args.data_round > 1:
+        DATA = REPO / "data" / f"kaggle_v{args.data_round}"
     cfg = TrainConfig(size=args.size)
-    name = f"mlx-{args.size}" + ("-r2" if args.data_round == 2 else "")
+    name = f"mlx-{args.size}" + (f"-r{args.data_round}" if args.data_round > 1 else "")
     if args.learning_rate is not None and args.learning_rate != cfg.learning_rate:
         cfg = replace(cfg, learning_rate=args.learning_rate)
         name += f"-lr{args.learning_rate:.0e}"
