@@ -171,3 +171,65 @@ Reviews of the code:
   - lru_cache is keyed on the path;
   - the LEFT JOIN ... IS NULL anti-join form is not covered;
   - there is no test of the build stages themselves (scripts are outside the coverage gate).
+
+# Question rewrite (user, 27 Nov: "Rewrite questions first")
+
+Stage `own_reads_rewrite` (src/nl2sql/data/own_reads_rewrite.py; code 6ad993e, review fixes
+7bc486f), run 27 Nov 02:10-02:16 under the memory guard (log runs/own-reads-rewrite-20261127T0300.log,
+no guard stop). Input: the filtered 95 (sha256 9ea67e3a…). A lint flagged 43 questions (hard:
+quoted value, identifier, "as a decimal", "ID <n>"; soft: "even those without any"). The local
+teacher (qwen2.5-coder:14b) wrote up to 3 candidates each; a candidate was accepted only if it
+passed the lint, stated every value, used no SQL words, and its round trip through the executor
+gave the gold result and not a naive one. Golds unchanged. An earlier start (02:06) was stopped
+after 23 decisions because the mle-reviewer found that stripping quote characters let a stray
+quote pass the lint; that partial file was set aside and the run redone from scratch.
+
+| pattern | before | rewritten | kept wording | dropped (no accepted rewrite) | after |
+|---|---|---|---|---|---|
+| anti_join | 33 | 7 | 0 | 2 | 31 |
+| left_join_count | 42 | 26 | 2 | 1 | 41 |
+| ratio | 20 | 2 | 0 | 3 | 17 |
+
+The teacher could not remove "ID 51"-style values while keeping the value (the value must stay),
+nor rephrase the "as a decimal" ratio so that its round trip matched. Most left-join rewrites
+replaced "even those without any" with another stock phrase ("including those with no/zero ...").
+
+Meaning review (one agent, all 35 rewritten pairs: old question, new question, gold, executor
+result; no SQL run): 34/35 keep the meaning. Rejected: the department-head count (drops the
+head's name) and, to be strict, the reviewer's close call (drops "department name"). Both were
+soft-flagged, so they keep their old wording (review/own_reads_rewrite_drops.jsonl, pinned to the
+decisions file's sha256). Result: 89 kept, 33 with new wording.
+
+## Exit check (recorded in BUILD_STATE before the run, commit debbfc7)
+
+Fresh agent review, seed 3, 10 per pattern (30 examples, of which 6 had new wording); the
+reviewer ran no SQL.
+- Correct **28/30**, pass (needed 27; left_join_count 10, ratio 8, anti_join 10; none below 8).
+  Wrong: a share of summed rating points (epinions_1 ratio, not a meaningful quantity); a
+  per-row budget/invested division with no SUM over the year (school_finance ratio, right only
+  because one school has 1999 data).
+- Realistic naive **30/30**, pass. Canonical 27/30.
+- Natural **11/30**, needed 24: **FAIL**. left_join_count 0/10 (one template across all, even
+  after the rewrite), ratio 3/10 ("ratio of X to the total number of Y", "ratio of ... for each"),
+  anti_join 8/10 (raw schema wording, listed column names). The 6 rewritten questions in the
+  sample: 2 natural; the 24 untouched: 9 natural.
+- At least 30 per pattern: **FAIL** (ratio 17, known by construction; anti_join 31 and
+  left_join_count 41 pass).
+
+Comparability: the seed-3 rubric added "flag it if it repeats the same stock wording as many
+others in the sample", which seed 2's did not have; untouched questions scored 9/24 here, so most
+of the fall from 20/30 is the stricter judgement, not the rewrites. Either way the 24 bar is not
+met.
+
+Overall: **the exit check fails** on naturalness and the ratio count. The rewrite fixed the
+mechanical problems it targeted (quoted values, identifiers) but not phrasing a lint cannot see:
+templated left-join and ratio wording. Nothing has been added to training.
+
+Reviews of the code: security-reviewer APPROVE WITH WARNINGS (no CRITICAL/HIGH); mle-reviewer
+REQUEST CHANGES (HIGH: quote stripping defeated the lint; cache keyed by id only). Fixed in
+7bc486f: matched-pair unwrap, config digest header, torn-tail cut, unknown ids refused, review
+file pinned to the decisions sha256 with typed rows, accepted questions re-linted and matched to
+the recorded candidate, status validated, empty gold dropped, values from the query exempt from
+the identifier lint, rejected soft rewrites kept on record. Not taken: lint misses milder column
+wording ("student ID", "show its id, name") and other cue variants; the same teacher writes and
+round-trips the rewrite (acceptance per pattern reported above).
