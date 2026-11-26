@@ -230,21 +230,34 @@ OWN_READS_REWRITE_DROPS = REPO / "review" / "own_reads_rewrite_drops.jsonl"
 OWN_READS_FILTERED_SHA = "9ea67e3a0affbe05ea9e7f2cc313010354adc34234a30c5cfea913dc2acc5f12"
 
 
-def _review_drops(path: Path) -> dict[str, str]:
-    rows = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
-    if any(not row.get("id") or not row.get("reason") for row in rows):
-        raise SystemExit(f"every drop in {path.name} needs an id and a reason")
-    drops = {row["id"]: row["reason"] for row in rows}
-    if len(drops) != len(rows):
-        raise SystemExit(f"a drop id appears twice in {path.name}")
+def _rewrite_review(path: Path, raw_sha: str) -> dict[str, str]:
+    """The meaning review's drops. The first line names the decisions file it judged by sha256
+    (security-reviewer: drops keyed only by id would also pass for a regenerated, unreviewed
+    file); every other line is {"id", "reason"}."""
+    try:
+        rows = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+    except json.JSONDecodeError as exc:
+        raise SystemExit(f"{path.name} is not JSON lines: {exc}") from exc
+    if not rows or not isinstance(rows[0], dict) or rows[0].get("raw_sha256") != raw_sha:
+        raise SystemExit(f"{path.name} does not start with the sha256 of the decisions it judged")
+    drops: dict[str, str] = {}
+    for row in rows[1:]:
+        if not isinstance(row, dict) or not all(
+            isinstance(row.get(k), str) and row[k].strip() for k in ("id", "reason")
+        ):
+            raise SystemExit(f"every drop in {path.name} needs a string id and reason")
+        if row["id"] in drops:
+            raise SystemExit(f"a drop id appears twice in {path.name}")
+        drops[row["id"]] = row["reason"]
     return drops
 
 
 def stage_own_reads_rewrite() -> dict[str, object]:
     """New wording for the filtered own reads' unnatural questions (user, 27 Nov: "Rewrite
-    questions first"): the teacher's decisions are kept in own_reads_rewrite_raw.jsonl, so a
-    rerun only applies the meaning review's drops (review/own_reads_rewrite_drops.jsonl)."""
-    from nl2sql.data.own_reads_rewrite import apply_rewrites, rewrite
+    questions first"): the teacher's decisions are kept in own_reads_rewrite_raw.jsonl under a
+    digest of their settings, so a rerun only applies the meaning review's drops
+    (review/own_reads_rewrite_drops.jsonl)."""
+    from nl2sql.data.own_reads_rewrite import apply_rewrites, load_decisions, rewrite
     from nl2sql.data.records import load_jsonl
     from nl2sql.data.stage import write_stage
     from nl2sql.evaluation.manifest import sha256_file
@@ -257,18 +270,25 @@ def stage_own_reads_rewrite() -> dict[str, object]:
     raw = WORK / "own_reads_rewrite_raw.jsonl"
     with OllamaClient(model=TEACHER, timeout_s=300.0) as teacher:
         info = teacher.model_info()
-        progress = rewrite(teacher, examples, DATA, raw)
-    decisions = {r["id"]: r for r in map(json.loads, raw.read_text().splitlines()) if r}
+        config = {"teacher": TEACHER, "teacher_digest": info.get("digest"),
+                  "source_sha256": OWN_READS_FILTERED_SHA}  # fmt: skip
+        try:
+            progress = rewrite(teacher, examples, DATA, raw, config=config)
+        except ValueError as exc:
+            raise SystemExit(str(exc)) from exc
+    _, decisions = load_decisions(raw)
+    raw_sha = sha256_file(raw)
     reviewed = OWN_READS_REWRITE_DROPS.exists()
-    drops = _review_drops(OWN_READS_REWRITE_DROPS) if reviewed else {}
+    drops = _rewrite_review(OWN_READS_REWRITE_DROPS, raw_sha) if reviewed else {}
     try:
         kept, dropped = apply_rewrites(examples, decisions, drops)
     except ValueError as exc:
         raise SystemExit(str(exc)) from exc
     inputs = [source, raw] + ([OWN_READS_REWRITE_DROPS] if reviewed else [])
-    extra = {"teacher": TEACHER, "teacher_digest": info.get("digest"), "progress": progress,
+    extra = {**config, "progress": progress, "raw_sha256": raw_sha,
              "reviewed": reviewed, "review_drops": len(drops),
              "rewritten": sum("original_question" in e.meta for e in kept),
+             "by_pattern_before": dict(Counter(str(e.meta["pattern"]) for e in examples)),
              "by_pattern": dict(Counter(str(e.meta["pattern"]) for e in kept))}  # fmt: skip
     return write_stage(WORK, "own_reads_rewritten", kept, dropped, inputs, extra, DATA)
 

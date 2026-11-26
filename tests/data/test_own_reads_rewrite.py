@@ -18,6 +18,7 @@ import pytest
 from nl2sql.data.own_reads_rewrite import (
     HARD,
     apply_rewrites,
+    load_decisions,
     question_problems,
     rewrite,
 )
@@ -113,7 +114,7 @@ GOOD = "Which customers have never placed an order totalling 30?"
 def _run(root: Path, teacher: Rewriter, examples: list[Example]) -> dict[str, dict[str, Any]]:
     out = root / "work" / "rewrite.jsonl"
     rewrite(teacher, examples, root, out, candidates=3)
-    return {r["id"]: r for r in map(json.loads, out.read_text().splitlines())}
+    return load_decisions(out)[1]
 
 
 def test_an_unflagged_question_is_left_alone_without_asking(root: Path) -> None:
@@ -170,20 +171,25 @@ def test_rewriting_resumes_without_asking_again(root: Path) -> None:
     assert again.systems == []
 
 
+SOFT_NEW = "How many orders has each customer placed? Show 0 for those with none."
+
+
+def _accepted(example_id: str, question: str, problems: list[str], back: str) -> dict[str, Any]:
+    return {"id": example_id, "status": "rewritten", "question": question, "problems": problems,
+            "round_trip_sql": back,
+            "tried": [{"question": question, "reason": "accepted", "round_trip_sql": back}]}  # fmt: skip
+
+
 def test_apply_rewrites_replaces_reverts_and_drops(root: Path) -> None:
     examples = [_example("a", QUOTED), _example("b", QUOTED), _example("c", GOOD),
                 _example("d", "For each customer, the count, even those without any.", "left_join_count"),
                 _example("e", QUOTED)]  # fmt: skip
     rows = {
-        "a": {"id": "a", "status": "rewritten", "question": GOOD, "problems": ["quoted value"],
-              "round_trip_sql": ANTI},
+        "a": _accepted("a", GOOD, ["quoted value"], ANTI),
         "b": {"id": "b", "status": "dropped", "problems": ["quoted value"]},
         "c": {"id": "c", "status": "unflagged", "problems": []},
-        "d": {"id": "d", "status": "rewritten", "question": "How many orders has each customer "
-              "placed? Show 0 for those with none.", "problems": ["template"],
-              "round_trip_sql": LEFT},
-        "e": {"id": "e", "status": "rewritten", "question": GOOD, "problems": ["quoted value"],
-              "round_trip_sql": ANTI},
+        "d": _accepted("d", SOFT_NEW, ["template"], LEFT),
+        "e": _accepted("e", GOOD, ["quoted value"], ANTI),
     }  # fmt: skip
     review = {"d": "meaning: changed", "e": "meaning: changed"}
     kept, dropped = apply_rewrites(examples, rows, review)
@@ -193,6 +199,7 @@ def test_apply_rewrites_replaces_reverts_and_drops(root: Path) -> None:
     assert by_id["a"].meta["original_question"] == QUOTED
     assert by_id["a"].target == ANTI  # the gold never changes
     assert by_id["d"].question == examples[3].question  # soft: back to the old wording
+    assert by_id["d"].meta["rejected_rewrite"] == SOFT_NEW
     assert {d.id: d.reason for d in dropped} == {
         "b": "no accepted rewrite",
         "e": "review: meaning: changed",
@@ -205,3 +212,66 @@ def test_apply_rewrites_refuses_a_missing_decision_or_an_unknown_review_id(root:
     rows = {"a": {"id": "a", "status": "unflagged", "problems": []}}
     with pytest.raises(ValueError, match="not rewritten"):
         apply_rewrites([_example("a", QUOTED)], rows, {"a": "meaning: changed"})
+
+
+def test_a_quoted_reply_loses_only_a_matched_pair_of_quotes(root: Path) -> None:
+    # stripping quote characters from the ends turned "in 'AKW'" into "in 'AKW", which the
+    # quote lint no longer saw (mle-reviewer)
+    stray = "Which customers never placed an order with a total of '30'"
+    wrapped = f'"{GOOD}"'
+    teacher = Rewriter([stray, wrapped], {GOOD: f"SQL: {ANTI}"})
+    rows = _run(root, teacher, [_example("a", QUOTED)])
+    assert rows["a"]["tried"][0]["reason"] == "lint: quoted value"
+    assert rows["a"]["question"] == GOOD
+
+
+def test_an_identifier_shaped_value_from_the_query_is_not_flagged() -> None:
+    question = "Which shops never sold anything to McDonald?"
+    assert question_problems(question) == ("identifier",)
+    assert question_problems(question, ["McDonald"]) == ()
+
+
+def test_a_cache_written_under_other_settings_is_refused(root: Path) -> None:
+    out = root / "work" / "rewrite.jsonl"
+    rewrite(Rewriter([], {}), [_example("c", GOOD)], root, out, config={"teacher": "a"})
+    with pytest.raises(ValueError, match="other settings"):
+        rewrite(Rewriter([], {}), [_example("c", GOOD)], root, out, config={"teacher": "b"})
+    with pytest.raises(ValueError, match="unknown ids"):
+        rewrite(Rewriter([], {}), [_example("z", GOOD)], root, out, config={"teacher": "a"})
+
+
+def test_a_torn_last_line_is_cut_and_redone(root: Path) -> None:
+    out = root / "work" / "rewrite.jsonl"
+    rewrite(Rewriter([], {}), [_example("c", GOOD)], root, out)
+    with out.open("a") as f:
+        f.write('{"id": "a", "sta')
+    teacher = Rewriter([GOOD], {GOOD: f"SQL: {ANTI}"})
+    rewrite(teacher, [_example("c", GOOD), _example("a", QUOTED)], root, out)
+    assert load_decisions(out)[1]["a"]["status"] == "rewritten"
+
+
+def test_a_question_whose_gold_is_empty_is_dropped_without_asking(root: Path) -> None:
+    empty = ANTI.replace("= 30", "= 999").replace("NOT EXISTS", "EXISTS")
+    example = Example.from_dict({**json.loads(_example("a", QUOTED).to_json()), "target": empty})
+    teacher = Rewriter([GOOD], {})
+    rows = _run(root, teacher, [example])
+    assert (rows["a"]["status"], rows["a"]["why"]) == ("dropped", "empty gold")
+    assert teacher.systems == []
+
+
+@pytest.mark.parametrize(
+    ("row", "message"),
+    [
+        ({"id": "a", "status": "rewriten", "problems": []}, "unknown status"),
+        (
+            {**_accepted("a", GOOD, ["quoted value"], ANTI), "question": "Other?"},
+            "not the accepted",
+        ),
+        (_accepted("a", QUOTED, ["quoted value"], ANTI), "fails the lint"),
+    ],
+)
+def test_apply_rewrites_checks_each_decision_again(
+    root: Path, row: dict[str, Any], message: str
+) -> None:
+    with pytest.raises(ValueError, match=message):
+        apply_rewrites([_example("a", QUOTED)], {"a": row}, {})
