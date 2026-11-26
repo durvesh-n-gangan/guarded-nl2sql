@@ -230,6 +230,27 @@ OWN_READS_REWRITE_DROPS = REPO / "review" / "own_reads_rewrite_drops.jsonl"
 OWN_READS_FILTERED_SHA = "9ea67e3a0affbe05ea9e7f2cc313010354adc34234a30c5cfea913dc2acc5f12"
 
 
+OWN_READS_EXIT_DROPS = REPO / "review" / "own_reads_exit_drops.jsonl"
+
+
+def _review_drops_plain(path: Path) -> dict[str, str]:
+    """{"id", "reason"} lines; the file must exist (it records a decision, even an empty one)."""
+    if not path.exists():
+        raise SystemExit(f"missing {path.relative_to(REPO)}")
+    drops: dict[str, str] = {}
+    for line in path.read_text().splitlines():
+        if not line.strip():
+            continue
+        row = json.loads(line)
+        if not isinstance(row, dict) or not all(isinstance(row.get(k), str) and row[k].strip()
+                                                for k in ("id", "reason")):  # fmt: skip
+            raise SystemExit(f"every drop in {path.name} needs a string id and reason")
+        if row["id"] in drops:
+            raise SystemExit(f"a drop id appears twice in {path.name}")
+        drops[row["id"]] = row["reason"]
+    return drops
+
+
 def _rewrite_review(path: Path, raw_sha: str) -> dict[str, str]:
     """The meaning review's drops. The first line names the decisions file it judged by sha256
     (security-reviewer: drops keyed only by id would also pass for a regenerated, unreviewed
@@ -561,6 +582,13 @@ def stage_final_v3() -> dict[str, object]:
     if not own_stats.get("reviewed"):
         raise SystemExit("the rewritten questions have not had the meaning review applied")
     own = load_jsonl(own_path)
+    # wrong golds the seed-3 exit review found (user, 27 Nov: "Train on the 89")
+    exit_drops = _review_drops_plain(OWN_READS_EXIT_DROPS)
+    unknown = set(exit_drops) - {e.id for e in own}
+    if unknown:
+        raise SystemExit(f"exit-review drops for unknown ids: {sorted(unknown)}")
+    offered = len(own)
+    own = [e for e in own if e.id not in exit_drops]
     dev = json.loads((SPIDER / "dev.json").read_text())
     items = load_items(REPO / "eval" / "items" / "own_v1.jsonl")
     table_sets = {e.db_id: {t.name.lower() for t in read_schema(DATA / e.db_path)} for e in own}
@@ -576,13 +604,17 @@ def stage_final_v3() -> dict[str, object]:
     if on_val:
         raise SystemExit(f"own reads on validation databases: {[e.id for e in on_val]}")
     deduped, dup_dropped, dedupe_stats = dedupe(base + clean)
-    lost = {e.id for e in base} - {e.id for e in deduped}
+    # round 2 added its dated reads after its own dedupe, so dedupe(base) alone drops some of
+    # base; only losses the own reads cause count (round 2's train is kept whole either way)
+    alone = {e.id for e in dedupe(base)[0]}
+    lost = {e.id for e in base} - {e.id for e in deduped} - ({e.id for e in base} - alone)
     if lost:
-        raise SystemExit(f"dedupe would drop round-2 examples: {sorted(lost)[:5]}")
+        raise SystemExit(f"own reads would push out round-2 examples: {sorted(lost)[:5]}")
     base_ids = {e.id for e in base}
     clean_ids = {e.id for e in clean} - base_ids  # by id, not by source (mle-reviewer)
     added = [e for e in deduped if e.id in clean_ids]
     train = base + added
+    own_dups = [d for d in dup_dropped if d.id in clean_ids]  # base duplicates stay in train
     FINAL_V3.mkdir(parents=True, exist_ok=True)
     for name in ("val.jsonl", "val_stats.json"):
         shutil.copyfile(FINAL_V2 / name, FINAL_V3 / name)
@@ -591,13 +623,14 @@ def stage_final_v3() -> dict[str, object]:
     extra = {"round": 3, "base": {"path": "data/final_v2/train.jsonl",
                                   "sha256": sha256_file(FINAL_V2 / "train.jsonl"), "count": len(base)},
              "own_reads": {"path": str(own_path.relative_to(REPO)), "sha256": sha256_file(own_path),
-                           "offered": len(own), "added": len(added), "leaks": len(leaks),
-                           "duplicates": len(dup_dropped),
+                           "offered": offered, "exit_review_drops": len(exit_drops),
+                           "added": len(added), "leaks": len(leaks),
+                           "duplicates": len(own_dups),
                            "by_pattern": dict(Counter(str(e.meta["pattern"]) for e in added))},
              "leaks": leak_report, "dedupe": dedupe_stats,
              "val_sha256": sha256_file(FINAL_V3 / "val.jsonl"),
              "own_reads_rewritten_stats": sha256_file(WORK / "own_reads_rewritten_stats.json")}  # fmt: skip
-    return write_stage(FINAL_V3, "train", train, leaks + dup_dropped, [FINAL_V2 / "train.jsonl", own_path], extra, DATA)
+    return write_stage(FINAL_V3, "train", train, leaks + own_dups, [FINAL_V2 / "train.jsonl", own_path, OWN_READS_EXIT_DROPS], extra, DATA)
 
 
 def _stats(path: Path) -> dict[str, object]:
