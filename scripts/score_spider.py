@@ -39,7 +39,8 @@ from nl2sql.train.spider_eval import lenient_sql, load_spider_dev, split_runnabl
 ROOT = REPO / "data"
 SPIDER = "raw/spider/spider_data"
 OUT = REPO / "runs" / "spider_dev"
-TUNED = ("kaggle-7b", "mlx-3b", "mlx-1.5b-lr1e-04", "kaggle-1.5b", "mlx-3b-r2")  # mlx-1.5b (2e-4) is broken
+TUNED = ("kaggle-7b", "mlx-3b", "mlx-1.5b-lr1e-04", "kaggle-1.5b", "mlx-3b-r2",
+         "mlx-3b-r3")  # mlx-1.5b (2e-4) is broken
 SKIP_KEYS = ("base_files", "adapter_sha256", "dev_json_sha256", "spider_db_sha256",
              "questions", "generation", "code_files", "versions")  # fmt: skip
 

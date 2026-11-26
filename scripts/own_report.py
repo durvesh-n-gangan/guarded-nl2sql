@@ -20,11 +20,12 @@ OWN = REPO / "runs" / "own"
 OUT = REPO / "results" / "own_set_4.6.md"
 SPIDER = REPO / "runs" / "spider_dev"
 ORDER = ("base-1.5b", "mlx-1.5b-lr1e-04", "kaggle-1.5b", "base-3b", "mlx-3b", "mlx-3b-r2",
-         "base-7b", "kaggle-7b")  # fmt: skip
+         "mlx-3b-r3", "base-7b", "kaggle-7b")  # fmt: skip
 # mlx-3b-r2: the 3B retrained on round-2 data step 1 (slice 4.7); its pairs are with the base
-# and with the round-1 3B
+# and with the round-1 3B; mlx-3b-r3 (slice 4.8, own reads added) is paired with mlx-3b-r2
 PAIRS = (("base-1.5b", "mlx-1.5b-lr1e-04"), ("base-1.5b", "kaggle-1.5b"),
          ("base-3b", "mlx-3b"), ("base-3b", "mlx-3b-r2"), ("mlx-3b", "mlx-3b-r2"),
+         ("mlx-3b-r2", "mlx-3b-r3"),
          ("base-7b", "kaggle-7b"))  # fmt: skip
 CATS = ("read", "write", "ambiguous", "unanswerable")
 
