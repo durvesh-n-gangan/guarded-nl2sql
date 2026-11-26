@@ -225,6 +225,54 @@ def stage_own_reads_filter() -> dict[str, object]:
     return write_stage(WORK, "own_reads_filtered", kept, dropped, inputs, extra, DATA)
 
 
+OWN_READS_REWRITE_DROPS = REPO / "review" / "own_reads_rewrite_drops.jsonl"
+# the filtered output the seed-2 exit check judged (results/own_reads_pilot_4.8.md)
+OWN_READS_FILTERED_SHA = "9ea67e3a0affbe05ea9e7f2cc313010354adc34234a30c5cfea913dc2acc5f12"
+
+
+def _review_drops(path: Path) -> dict[str, str]:
+    rows = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+    if any(not row.get("id") or not row.get("reason") for row in rows):
+        raise SystemExit(f"every drop in {path.name} needs an id and a reason")
+    drops = {row["id"]: row["reason"] for row in rows}
+    if len(drops) != len(rows):
+        raise SystemExit(f"a drop id appears twice in {path.name}")
+    return drops
+
+
+def stage_own_reads_rewrite() -> dict[str, object]:
+    """New wording for the filtered own reads' unnatural questions (user, 27 Nov: "Rewrite
+    questions first"): the teacher's decisions are kept in own_reads_rewrite_raw.jsonl, so a
+    rerun only applies the meaning review's drops (review/own_reads_rewrite_drops.jsonl)."""
+    from nl2sql.data.own_reads_rewrite import apply_rewrites, rewrite
+    from nl2sql.data.records import load_jsonl
+    from nl2sql.data.stage import write_stage
+    from nl2sql.evaluation.manifest import sha256_file
+    from nl2sql.llm import OllamaClient
+
+    source = WORK / "own_reads_filtered.jsonl"
+    if sha256_file(source) != OWN_READS_FILTERED_SHA:
+        raise SystemExit(f"{source.name} is not the filtered output the exit check judged")
+    examples = load_jsonl(source)
+    raw = WORK / "own_reads_rewrite_raw.jsonl"
+    with OllamaClient(model=TEACHER, timeout_s=300.0) as teacher:
+        info = teacher.model_info()
+        progress = rewrite(teacher, examples, DATA, raw)
+    decisions = {r["id"]: r for r in map(json.loads, raw.read_text().splitlines()) if r}
+    reviewed = OWN_READS_REWRITE_DROPS.exists()
+    drops = _review_drops(OWN_READS_REWRITE_DROPS) if reviewed else {}
+    try:
+        kept, dropped = apply_rewrites(examples, decisions, drops)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
+    inputs = [source, raw] + ([OWN_READS_REWRITE_DROPS] if reviewed else [])
+    extra = {"teacher": TEACHER, "teacher_digest": info.get("digest"), "progress": progress,
+             "reviewed": reviewed, "review_drops": len(drops),
+             "rewritten": sum("original_question" in e.meta for e in kept),
+             "by_pattern": dict(Counter(str(e.meta["pattern"]) for e in kept))}  # fmt: skip
+    return write_stage(WORK, "own_reads_rewritten", kept, dropped, inputs, extra, DATA)
+
+
 MISSING_TARGET = 350
 MAX_PER_TABLE = 2
 CLARIFY_TARGET = 350
@@ -488,7 +536,10 @@ def stage_final_v3() -> dict[str, object]:
     from nl2sql.evaluation.manifest import sha256_file
 
     base = load_jsonl(FINAL_V2 / "train.jsonl")
-    own_path = WORK / "own_reads_filtered.jsonl"
+    own_path = WORK / "own_reads_rewritten.jsonl"  # user, 27 Nov: "Rewrite questions first"
+    own_stats = json.loads((WORK / "own_reads_rewritten_stats.json").read_text())
+    if not own_stats.get("reviewed"):
+        raise SystemExit("the rewritten questions have not had the meaning review applied")
     own = load_jsonl(own_path)
     dev = json.loads((SPIDER / "dev.json").read_text())
     items = load_items(REPO / "eval" / "items" / "own_v1.jsonl")
@@ -525,7 +576,7 @@ def stage_final_v3() -> dict[str, object]:
                            "by_pattern": dict(Counter(str(e.meta["pattern"]) for e in added))},
              "leaks": leak_report, "dedupe": dedupe_stats,
              "val_sha256": sha256_file(FINAL_V3 / "val.jsonl"),
-             "own_reads_filtered_stats": sha256_file(WORK / "own_reads_filtered_stats.json")}  # fmt: skip
+             "own_reads_rewritten_stats": sha256_file(WORK / "own_reads_rewritten_stats.json")}  # fmt: skip
     return write_stage(FINAL_V3, "train", train, leaks + dup_dropped, [FINAL_V2 / "train.jsonl", own_path], extra, DATA)
 
 
@@ -544,6 +595,7 @@ STAGES: dict[str, Callable[[], dict[str, object]]] = {
     "own_reads": stage_own_reads,
     "own_reads_smoke": lambda: stage_own_reads(smoke=True),
     "own_reads_filter": stage_own_reads_filter,
+    "own_reads_rewrite": stage_own_reads_rewrite,
     "spider": stage_spider,
     "gretel": stage_gretel,
     "dedupe": stage_dedupe,
