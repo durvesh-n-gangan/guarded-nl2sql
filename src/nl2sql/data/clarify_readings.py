@@ -65,11 +65,13 @@ from nl2sql.executor.sqlite_read import ReadRefused, ReadResult, run_read
 from nl2sql.train.prompt import build_prompt
 
 SOURCE = "clarify-readings"
-PROMPT_VERSION = "clarify-v3"
+PROMPT_VERSION = "clarify-v3.1"  # v3.1 (27 Nov): pilot 1 failed; scope dropped, rules added
 MAX_QUESTION_WORDS = 25
 MAX_CLARIFY_WORDS = 30
 MAX_CLARIFY_CHARS = 300
 MAX_FACT_LINES = 40
+MIN_GAP = 0.25  # two cut-offs on one column at least this share of its range apart
+MIN_ROWS = 2
 
 # The v2 cue phrases: vagueness a person rarely types, which makes the clarify case easy to spot.
 _CUE = re.compile(
@@ -95,7 +97,9 @@ SQL B: SELECT b.author FROM books AS b JOIN loans AS l ON l.book_id = b.id GROUP
 CLARIFY: Most successful by number of books, or by number of times their books were borrowed?""",  # noqa: E501
     "threshold": """The vague question uses a word such as large, expensive, short, frequent or
 low without a cut-off. The two readings use two different sensible cut-offs, or two different
-columns the word could mean; each reading's question states its cut-off as a number.
+columns the word could mean; each reading's question states its cut-off as a number. Take
+cut-offs from the quartiles under "Numeric columns" (for example one near the lower quartile and
+one near the upper), so the readings return clearly different rows, and never 0 or 1.
 Example (a library database with books, loans and members):
 QUESTION: Which books are thick?
 READING A: Which books have more than 400 pages?
@@ -103,16 +107,6 @@ SQL A: SELECT title FROM books WHERE pages > 400
 READING B: Which books have more than 600 pages?
 SQL B: SELECT title FROM books WHERE pages > 600
 CLARIFY: How many pages count as thick: more than 400, or more than 600?""",
-    "scope": """The vague question leaves open which rows count: whether rows with one status,
-type, flag or period are included. The two readings filter different rows of the same table
-(never one reading counting duplicates that a join creates).
-Example (a library database with books, loans and members):
-QUESTION: How many loans does each member have?
-READING A: How many loans does each member have, counting every loan?
-SQL A: SELECT m.name, count(*) FROM members AS m JOIN loans AS l ON l.member_id = m.id GROUP BY m.id
-READING B: How many returned loans does each member have?
-SQL B: SELECT m.name, count(*) FROM members AS m JOIN loans AS l ON l.member_id = m.id WHERE l.returned = 1 GROUP BY m.id
-CLARIFY: Should loans that are still out count, or only returned ones?""",  # noqa: E501
 }
 
 PROPOSE_SYSTEM = """You write training examples for an assistant that must ask before guessing
@@ -122,7 +116,8 @@ when a request about a database has two readings.
 
 Write {n} examples for the database below, each different. Rules:
 - QUESTION is how a person would type the request: short (under 15 words), plain English, no
-  column or table names as written in the schema, no quotes. Never write "a certain",
+  column or table names as written in the schema (say "recent", not "high launch year"), no
+  quotes. Never write "a certain",
   "a given", "a particular", "some specific", or "that ..." / "this ..." to hide a value.
 - READING A and READING B are the two sensible readings as specific questions; each states
   every number and value its SQL uses.
@@ -150,12 +145,22 @@ _FIELDS = {
 }
 
 
-def numeric_facts(db: Path) -> str:
-    """For the proposal prompt only (never for training): the range and average of each
-    numeric column that is not a key, so proposed cut-offs fall inside the data (smoke run,
-    27 Nov: most threshold readings came back empty)."""
+@dataclass(frozen=True)
+class Stats:
+    n: int
+    lo: float
+    q1: float
+    median: float
+    q3: float
+    hi: float
+    avg: float
+
+
+def column_stats(db: Path) -> dict[tuple[str, str], Stats]:
+    """(table, column) -> spread of each numeric column that is not a key or an id, read on a
+    read-only connection from schema names only."""
     con = _open(db)
-    lines: list[str] = []
+    out: dict[tuple[str, str], Stats] = {}
     try:
         for table in read_schema(db):
             fks = {c.lower() for c, _, _ in table.foreign_keys}
@@ -163,20 +168,131 @@ def numeric_facts(db: Path) -> str:
                 kind = col.type.lower()
                 if col.primary_key or col.name.lower() in fks or _id_like(col.name):
                     continue
-                if not any(t in kind for t in ("int", "real", "num", "dec",
-                                                                  "float", "double")):  # fmt: skip
+                if not any(t in kind for t in ("int", "real", "num", "dec", "float", "double")):
                     continue
                 c, t = _q(col.name), _q(table.name)
-                row = con.execute(
-                    f"select min({c}), avg({c}), max({c}), count({c}) from {t} "  # noqa: S608
-                    f"where typeof({c}) in ('integer', 'real')"
-                ).fetchone()
-                if row and row[3]:
-                    lines.append(f"{table.name}.{col.name}: {row[3]} values, from {row[0]} to "
-                                 f"{row[2]}, average {round(row[1], 2)}")  # fmt: skip
+                values = [
+                    float(v)
+                    for (v,) in con.execute(
+                        f"select {c} from {t} where typeof({c}) in ('integer', 'real') "  # noqa: S608
+                        f"order by {c} limit 100000"
+                    )
+                ]
+                if values:
+                    n = len(values)
+                    out[(table.name.lower(), col.name.lower())] = Stats(
+                        n, values[0], values[n // 4], values[n // 2], values[(3 * n) // 4],
+                        values[-1], sum(values) / n,
+                    )  # fmt: skip
     finally:
         con.close()
+    return out
+
+
+def _num(x: float) -> str:
+    return str(int(x)) if float(x).is_integer() else str(round(x, 2))
+
+
+def numeric_facts(db: Path) -> str:
+    """For the proposal prompt only (never for training): the spread of each numeric column,
+    so proposed cut-offs fall inside the data and apart (pilot 1, 27 Nov: empty, too close)."""
+    lines = [
+        f"{t}.{c}: {s.n} values, from {_num(s.lo)} to {_num(s.hi)}, quartiles {_num(s.q1)} / "
+        f"{_num(s.median)} / {_num(s.q3)}, average {round(s.avg, 2)}"
+        for (t, c), s in column_stats(db).items()
+    ]
     return "\n".join(lines[:MAX_FACT_LINES])
+
+
+def _cutoffs(sql: str) -> list[tuple[str, float]] | None:
+    """(column, number) for each comparison of a column with a number; None if unparsable."""
+    try:
+        root = sqlglot.parse_one(sql, read="sqlite")
+    except SqlglotError:
+        return None
+    found = []
+    for node in root.find_all(exp.GT, exp.GTE, exp.LT, exp.LTE):
+        sides = (node.this, node.expression)
+        col = next((x for x in sides if isinstance(x, exp.Column)), None)
+        lit = next((x for x in sides if isinstance(x, exp.Literal) and not x.is_string), None)
+        if col is not None and lit is not None:
+            found.append((col.name.lower(), float(lit.this)))
+    return found
+
+
+def threshold_problem(db: Path, a: str, b: str) -> str | None:
+    """Two cut-offs a person would offer: not 0 or 1, and on one column at least ``MIN_GAP``
+    of its range apart (pilot 1: 157 vs 160, 'less than 1')."""
+    ca, cb = _cutoffs(a), _cutoffs(b)
+    if ca is None or cb is None:
+        return "cut-offs unreadable"
+    if any(v in (0.0, 1.0) for _, v in ca + cb):
+        return "cut-off 0 or 1"
+    stats = column_stats(db)
+    spans = {c: s.hi - s.lo for (_, c), s in stats.items()}
+    for (col, x), (col_b, y) in zip(
+        sorted(set(ca) - set(cb)), sorted(set(cb) - set(ca)), strict=False
+    ):
+        span = spans.get(col)
+        if col == col_b and span and abs(x - y) < MIN_GAP * span:
+            return "cut-offs too close"
+    return None
+
+
+def _rows_problem(db: Path, reading: _Reading) -> str | None:
+    """A threshold reading keeps some rows and leaves some out (pilot 1: 'rank 25 or higher'
+    matched every film)."""
+    if len(reading.result.rows) < MIN_ROWS:
+        return "too few rows"
+    if len(reading.tables) == 1 and "GROUP BY" not in reading.target.upper():
+        try:
+            count = f"SELECT count(*) FROM {_q(reading.tables[0])}"  # noqa: S608 - a schema name
+            total = int(str(run_read(db, count).rows[0][0]))
+        except ReadRefused:
+            return "row count unreadable"
+        if len(reading.result.rows) >= total:
+            return "matches every row"
+    return None
+
+
+def tie_at_top(db: Path, sql: str) -> bool:
+    """A top-1 reading whose first ORDER BY key is tied between the first two rows, so LIMIT 1
+    picks one at random (pilot 1: folk and pop tied at 9). Fails closed (True) when the check
+    cannot run."""
+    try:
+        root = sqlglot.parse_one(sql, read="sqlite")
+    except SqlglotError:
+        return True
+    if not isinstance(root, exp.Select):
+        return False
+    limit = root.args.get("limit")
+    order = root.args.get("order")
+    if limit is None or order is None or limit.expression.sql() != "1":
+        return False
+    key = order.expressions[0].this
+    aliases = {e.alias.lower(): e.this for e in root.expressions if isinstance(e, exp.Alias)}
+    if isinstance(key, exp.Column) and not key.table and key.name.lower() in aliases:
+        key = aliases[key.name.lower()]
+    probe = root.copy()
+    probe.set("expressions", [key.copy()])
+    probe.set("limit", exp.Limit(expression=exp.Literal.number(2)))
+    try:
+        rows = run_read(db, probe.sql(dialect="sqlite")).rows
+    except ReadRefused:
+        return True
+    return len(rows) == 2 and rows[0] == rows[1]
+
+
+def column_phrases(db: Path) -> list[str]:
+    """Names of two or more words (snake_case, CamelCase) as plain phrases: 'share in percent'
+    in a question is the column Share_in_percent, not a person's words."""
+    out: set[str] = set()
+    for table in read_schema(db):
+        for name in (table.name, *(c.name for c in table.columns)):
+            words = re.sub(r"([a-z])([A-Z])", r"\1 \2", name).replace("_", " ").lower().split()
+            if len(words) >= 2:
+                out.add(" ".join(words))
+    return sorted(out)
 
 
 @dataclass(frozen=True)
@@ -410,6 +526,12 @@ def check_group(
 
     if (problem := _question_problem(p)) is not None:
         return drop(problem)
+    lowered = " ".join(re.findall(r"[a-z0-9]+", p.question.lower()))
+    phrase = next(
+        (ph for ph in column_phrases(db) if re.search(rf"\b{re.escape(ph)}\b", lowered)), None
+    )
+    if phrase is not None:
+        return drop(f"column name in question: {phrase}")
     if _wording(p.question) in seen:
         return drop("duplicate")
     readings: list[_Reading] = []
@@ -423,6 +545,13 @@ def check_group(
         return drop("readings differ only by DISTINCT")
     if compare_read(a.result, [b.result], order_matters=a.ordered or b.ordered).correct:
         return drop("readings give the same result")
+    for role, r in (("a", a), ("b", b)):
+        if kind == "measure" and tie_at_top(db, r.target):
+            return drop(f"reading {role}: tie at the top")
+        if kind == "threshold" and (rows := _rows_problem(db, r)) is not None:
+            return drop(f"reading {role}: {rows}")
+    if kind == "threshold" and (cut := threshold_problem(db, a.target, b.target)) is not None:
+        return drop(cut)
     question_key, pair_key = _keys(p.question, a.target, b.target)
     if pair_key in seen:
         return drop("duplicate")
@@ -487,8 +616,9 @@ def config_digest(
              "round_trip": ROUND_TRIP_SYSTEM, "cue": _CUE.pattern, "sql": _SQL_KEYWORDS.pattern,
              "lint": [(n, p.pattern) for n, p in _LINT], "hard": sorted(HARD),
              "limits": [MAX_QUESTION_WORDS, MAX_CLARIFY_WORDS, MAX_CLARIFY_CHARS, NEAR_COPY,
-                        MAX_FACT_LINES], "facts": "numeric-v1",
-             "rules": ["distinct-only", "names-both", "judge"],
+                        MAX_FACT_LINES], "facts": "numeric-v2",
+             "rules": ["distinct-only", "names-both", "judge", "cutoffs", "rows", "tie",
+                       "column-phrase"], "min_gap": MIN_GAP, "min_rows": MIN_ROWS,
              "judge": JUDGE_SYSTEM, "stop": sorted(_STOP),
              "version": PROMPT_VERSION, "sample_rows": [3, 30],
              "per_call": per_call, "per_database": per_database, "seed": seed,
@@ -524,7 +654,7 @@ def generate(
     target_per_kind: int,
     config: Mapping[str, Any],
     kinds: Sequence[str] = tuple(KINDS),
-    per_call: int = 3,
+    per_call: int = 4,
     per_database: int = 2,
     seed: int = 0,
     max_seconds: float | None = None,

@@ -19,12 +19,15 @@ from nl2sql.data.clarify_readings import (
     SOURCE,
     Proposal,
     check_group,
+    column_phrases,
     cue_problem,
     distinct_only,
     generate,
     names_both,
     numeric_facts,
     parse_proposals,
+    threshold_problem,
+    tie_at_top,
 )
 from nl2sql.data.records import Example
 from nl2sql.data.schema_text import read_schema, render
@@ -96,9 +99,11 @@ def db(root: Path) -> Path:
     return root / "spider" / "database" / "shop" / "shop.sqlite"
 
 
-def run(teacher: Teacher, db: Path, root: Path, p: Proposal = GOOD) -> object:
+def run(
+    teacher: Teacher, db: Path, root: Path, p: Proposal = GOOD, kind: str = "threshold"
+) -> object:
     schema = render(read_schema(db))
-    return check_group(teacher, db, root, schema, p, "clarread-shop-threshold-0", "threshold",
+    return check_group(teacher, db, root, schema, p, "clarread-shop-threshold-0", kind,
                        set(), seed=0)  # fmt: skip
 
 
@@ -259,8 +264,8 @@ OTHER = Proposal(
     "Which orders are big?",
     "Which orders have a total of at least 20?",
     "SELECT id FROM orders WHERE total >= 20",
-    "Which orders have at least 4 items?",
-    "SELECT id FROM orders WHERE items >= 4",
+    "Which orders have 3 or more items?",
+    "SELECT id FROM orders WHERE items >= 3",
     "Big by total or by items?",
 )
 BOTH = {GOOD.a_question: A_SQL, GOOD.b_question: B_SQL,
@@ -334,7 +339,7 @@ def test_generate_skips_after_the_time_limit(db: Path, root: Path, tmp_path: Pat
 
 def test_numeric_facts_give_range_and_average_of_non_key_numbers(db: Path) -> None:
     facts = numeric_facts(db).splitlines()
-    assert "orders.total: 4 values, from 12 to 30, average 23.0" in facts
+    assert "orders.total: 4 values, from 12 to 30, quartiles 20 / 30 / 30, average 23.0" in facts
     assert not any(line.startswith(("orders.id", "customers.")) for line in facts)
 
 
@@ -411,3 +416,93 @@ def test_the_clarify_must_name_what_sets_each_reading_apart(db: Path, root: Path
 
 def test_numeric_facts_skip_foreign_keys(db: Path) -> None:
     assert "customer_id" not in numeric_facts(db)
+
+
+def _pair(a_q: str, a_sql: str, b_q: str, b_sql: str, question: str = "Which orders are large?",
+          clarify: str = "Total of 25, or total of 15, or items?") -> tuple[Proposal, Teacher]:  # fmt: skip
+    p = Proposal(question, a_q, a_sql, b_q, b_sql, clarify)
+    return p, Teacher([p], {a_q: a_sql, b_q: b_sql})
+
+
+@pytest.mark.parametrize(
+    ("a", "b", "problem"),
+    [
+        ("SELECT id FROM orders WHERE total > 19", "SELECT id FROM orders WHERE total > 21",
+         "cut-offs too close"),
+        ("SELECT id FROM orders WHERE total > 25", "SELECT id FROM orders WHERE total > 15", None),
+        ("SELECT id FROM orders WHERE items > 1", "SELECT id FROM orders WHERE total > 15",
+         "cut-off 0 or 1"),
+        ("SELECT id FROM orders WHERE total > 19", "SELECT id FROM orders WHERE items > 2", None),
+        ("SELECT (", "SELECT 1", "cut-offs unreadable"),
+    ],
+)  # fmt: skip
+def test_threshold_cut_offs(db: Path, a: str, b: str, problem: str | None) -> None:
+    assert threshold_problem(db, a, b) == problem
+
+
+def test_close_cut_offs_drop_the_group(db: Path, root: Path) -> None:
+    p, teacher = _pair("Which orders have a total above 19?", "SELECT id FROM orders WHERE total > 19",
+                       "Which orders have a total above 21?", "SELECT id FROM orders WHERE total > 21",
+                       clarify="A total above 19, or above 21?")  # fmt: skip
+    assert _reason(run(teacher, db, root, p)) == "cut-offs too close"
+
+
+def test_a_threshold_reading_matching_every_row_is_dropped(db: Path, root: Path) -> None:
+    p, teacher = _pair("Which orders have a total of at least 12?",
+                       "SELECT id FROM orders WHERE total >= 12",
+                       "Which orders have a total of at least 30?", A_SQL,
+                       clarify="A total of at least 12, or at least 30?")  # fmt: skip
+    assert _reason(run(teacher, db, root, p)) == "reading a: matches every row"
+
+
+def test_a_threshold_reading_with_one_row_is_dropped(db: Path, root: Path) -> None:
+    p, teacher = _pair(GOOD.a_question, A_SQL, "Which orders have at least 4 items?",
+                       "SELECT id FROM orders WHERE items >= 4",
+                       clarify="A total of 30, or 4 items?")  # fmt: skip
+    assert _reason(run(teacher, db, root, p)) == "reading b: too few rows"
+
+
+SPENT = (
+    "SELECT c.name FROM customers AS c JOIN orders AS o ON o.customer_id = c.id "
+    "GROUP BY c.id ORDER BY sum(o.total) DESC LIMIT 1"
+)
+COUNTED = (
+    "SELECT c.name FROM customers AS c JOIN orders AS o ON o.customer_id = c.id "
+    "GROUP BY c.id ORDER BY count(*) DESC LIMIT 1"
+)
+
+
+@pytest.mark.parametrize(
+    ("sql", "tied"),
+    [
+        (SPENT, False),
+        (COUNTED, True),  # Ann and Cy have 2 orders each
+        ("SELECT c.name, count(*) AS n FROM customers AS c JOIN orders AS o "
+         "ON o.customer_id = c.id GROUP BY c.id ORDER BY n DESC LIMIT 1", True),
+        ("SELECT id FROM orders ORDER BY total DESC", False),
+        ("SELECT id FROM orders WHERE total > 1", False),
+        ("SELECT id FROM orders ORDER BY nope DESC LIMIT 1", True),
+        ("SELECT (", True),
+        ("SELECT 1 UNION SELECT 2", False),
+    ],
+)  # fmt: skip
+def test_tie_at_top(db: Path, sql: str, tied: bool) -> None:
+    assert tie_at_top(db, sql) is tied
+
+
+def test_a_tied_measure_reading_is_dropped(db: Path, root: Path) -> None:
+    p, teacher = _pair("Which customer has the most orders?", COUNTED,
+                       "Which customer spent the most in total?", SPENT,
+                       question="Who is the top customer?",
+                       clarify="Top by number of orders, or by money spent?")  # fmt: skip
+    assert _reason(run(teacher, db, root, p, kind="measure")) == "reading a: tie at the top"
+
+
+def test_column_phrases_split_snake_and_camel_case(db: Path) -> None:
+    assert "placed at" in column_phrases(db)
+    assert "customer id" in column_phrases(db)
+
+
+def test_a_column_name_in_the_question_drops_the_group(db: Path, root: Path) -> None:
+    p = Proposal(**{**GOOD.__dict__, "question": "Which orders were placed at a late hour?"})
+    assert _reason(run(Teacher([p]), db, root, p)) == "column name in question: placed at"

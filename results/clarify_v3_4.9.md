@@ -126,3 +126,23 @@ year", "share in percent"), and a measure group with neither reading natural and
 LIMIT 1. Clean groups: 7 of 14 pass all four.
 
 Per the plan fixed before the run, the full run does not start. Nothing goes to training.
+
+## Rework (user, 27 Nov: "Rework, re-pilot"), clarify-v3.1, fixed before the re-pilot
+
+- Scope dropped (Spider schemas give no real "which rows count" ambiguity). Kinds: measure and
+  threshold.
+- Threshold: the teacher sees each numeric column's quartiles and is told to take cut-offs near
+  the lower and upper quartile, never 0 or 1. Kept only if no cut-off is 0 or 1, two cut-offs on
+  one column are at least 25% of its range apart, each reading returns at least 2 rows, and a
+  single-table reading does not match every row.
+- Measure: a top-1 reading whose first ORDER BY key is tied between the first two rows is
+  dropped (checked through `run_read`; fails closed).
+- A vague question that contains a two-word-or-longer table or column name as a phrase ("share
+  in percent") is dropped.
+- 4 proposals per call (was 3).
+- Count bar lowered with the user's agreement to what 132 databases can give: at least 100
+  groups and at least 30 per kind. Quality bars unchanged (ambiguous ≥ 90% and ≥ 8/10 per kind;
+  natural ≥ 80% and ≥ 7/10 per kind; names the choice ≥ 90%; readings correct ≥ 90%).
+- Re-pilot on the same 20 shuffled databases, every kept group reviewed (all, if under 30) with
+  the same rubric; the full run starts only if the quality bars hold and the projected count
+  reaches 100.
