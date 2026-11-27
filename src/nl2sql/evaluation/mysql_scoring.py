@@ -83,13 +83,13 @@ class MySQLRead:
 
 
 def _triggers(db_name: str) -> frozenset[str]:
-    spec = sample_dbs.DATABASES[db_name]
+    spec = sample_dbs.spec(db_name)
     found = (_TRIGGER.search(sql) for sql in spec.triggers_for(sample_dbs.Dialect.MYSQL))
     return frozenset(m[1].lower() for m in found if m)
 
 
 def _mask(db_name: str, change: MySQLChange) -> tuple[object, ...]:
-    tables = {t.name: t for t in sample_dbs.DATABASES[db_name].tables}
+    tables = {t.name: t for t in sample_dbs.spec(db_name).tables}
     table = tables.get(change.table)
     volatile = {i for i, c in enumerate(table.columns) if c.volatile} if table else set()
 

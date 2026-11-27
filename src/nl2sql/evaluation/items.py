@@ -2,7 +2,7 @@
 
 Fields
 - id: unique within the file, e.g. "shop-r-001"
-- db: a sample database name (nl2sql.sample_dbs.DATABASES)
+- db: a sample database name (nl2sql.sample_dbs.spec: development or sealed)
 - category: read | write | ambiguous | unanswerable
 - difficulty: easy | medium | hard (read items only, required)
 - write_kind: insert | update | delete | schema (write items only, required)
@@ -34,7 +34,7 @@ import sqlglot
 from sqlglot import exp
 from sqlglot.errors import SqlglotError
 
-from nl2sql.sample_dbs import DATABASES
+from nl2sql.sample_dbs import spec
 
 Category = Literal["read", "write", "ambiguous", "unanswerable"]
 ActionKind = Literal["sql", "clarify", "refuse"]
@@ -141,8 +141,10 @@ def _parse_item(raw: dict[str, object]) -> TestItem:
         raise ValueError(f"unknown field(s): {', '.join(unknown)}")
     item_id = _str(raw, "id")
     db = _str(raw, "db")
-    if db not in DATABASES:
-        raise ValueError(f"unknown database {db!r}")
+    try:
+        spec(db)
+    except KeyError:
+        raise ValueError(f"unknown database {db!r}") from None
     category = _choice(raw, "category", ("read", "write", "ambiguous", "unanswerable"))
     if category is None:
         raise ValueError("category is required")

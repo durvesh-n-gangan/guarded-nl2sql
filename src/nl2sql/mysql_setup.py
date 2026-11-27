@@ -26,6 +26,7 @@ Run: ``scripts/mysql_local.sh start`` then ``uv run python -m nl2sql.mysql_setup
 from __future__ import annotations
 
 import os
+import re
 import secrets
 import sys
 from dataclasses import dataclass
@@ -164,8 +165,8 @@ def setup_accounts(env: dict[str, str]) -> None:
 
 
 def _check_name(database: str) -> None:
-    suffix = database[len(DB_PREFIX) :]
-    if not database.startswith(DB_PREFIX) or not suffix or not suffix.replace("_", "").isalnum():
+    # ASCII only: str.isalnum() accepts other scripts' letters (security review, 4.11)
+    if not re.fullmatch(re.escape(DB_PREFIX) + r"[a-z0-9_]+", database):
         raise ValueError(
             f"only project databases ({DB_PREFIX}<letters, digits, _>) can be built or dropped"
         )
@@ -175,7 +176,7 @@ def build_mysql(name: str, env: dict[str, str], database: str | None = None) -> 
     """(Re)create the named sample database on MySQL as ``database`` (default nl2sql_<name>)."""
     target = database or f"{DB_PREFIX}{name}"
     _check_name(target)
-    spec = sample_dbs.DATABASES[name]
+    spec = sample_dbs.spec(name)
     con = connect("admin", env)
     try:
         with con.cursor() as cur:

@@ -219,7 +219,7 @@ def build_sqlite(name: str, path: Path) -> Path:
     is built under a temporary name in the same folder and renamed into place, so a failed
     build leaves nothing behind.
     """
-    db = DATABASES[name]
+    db = spec(name)
     if os.path.lexists(path):
         raise FileExistsError(path)
     tmp = path.with_name(f".{path.name}.building")
@@ -560,10 +560,20 @@ MAKERSPACE = Database(
 DATABASES: dict[str, Database] = {db.name: db for db in (SHOP, CLINIC, MAKERSPACE)}
 
 
+def spec(name: str) -> Database:
+    """The named sample database: a development database (`DATABASES`) or a sealed test-set
+    database (`nl2sql.sealed_dbs`, slice 4.11). Raises KeyError for any other name."""
+    if name in DATABASES:
+        return DATABASES[name]
+    from nl2sql.sealed_dbs import SEALED_DATABASES  # sealed_dbs imports this module
+
+    return SEALED_DATABASES[name]
+
+
 def volatile_columns(db_name: str | None = None) -> frozenset[tuple[str, str]]:
     """(table, column) pairs whose values the engine sets at run time, in the named sample
-    database (or in any of them when no name is given)."""
-    dbs = [DATABASES[db_name]] if db_name is not None else list(DATABASES.values())
+    database, development or sealed (or in any development database when no name is given)."""
+    dbs = [spec(db_name)] if db_name is not None else list(DATABASES.values())
     return frozenset(
         (t.name, c.name) for db in dbs for t in db.tables for c in t.columns if c.volatile
     )

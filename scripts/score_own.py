@@ -19,6 +19,14 @@ model is recorded instead of PLAN §7's three; the record says so.
 
 Records: runs/own/<run>/step-<N>.json (summary per engine + every input) and .jsonl (every
 answer with both engines' verdicts).
+
+Sealed test set (PLAN.md §7, slices 4.11 and 4.12): `--items sealed` scores
+eval/items/sealed_v1.jsonl into runs/sealed/<run>/, once per model (a second run is refused;
+no --limit). The leak check covers every training set (data/final, final_v2, final_v3), and
+every message names item ids only, never item text.
+`--items sealed --gold` is the dry run before any model sees the set: each item's gold is the
+answer, scored through the same path (cross-engine gold check, SQLite, MySQL transpile); every
+item must come out correct. It prints counts and failing ids only.
 """
 
 from __future__ import annotations
@@ -62,11 +70,15 @@ from nl2sql.evaluation.mysql_scoring import (
 from nl2sql.evaluation.outcomes import ItemOutcome
 from nl2sql.evaluation.runner import score_item, summarise_run, validate_gold
 from nl2sql.evaluation.scoring import compare_read, gold_results
+from nl2sql.evaluation.sealed_check import gold_answer, gold_problems, load_quietly
 from nl2sql.mysql_setup import connect, load_env
 from nl2sql.train.prompt import PROMPT_VERSION, SYSTEM_PROMPT, build_prompt
 
 ITEMS = REPO / "eval" / "items" / "own_v1.jsonl"
 OUT = REPO / "runs" / "own"
+SEALED_ITEMS = REPO / "eval" / "items" / "sealed_v1.jsonl"
+SEALED_OUT = REPO / "runs" / "sealed"
+SEALED_FINALS = ("final", "final_v2", "final_v3")  # every split an adapter was exported from
 SCORING_CODE = (
     "scripts/score_own.py", "src/nl2sql/evaluation/runner.py",
     "src/nl2sql/evaluation/mysql_scoring.py", "src/nl2sql/evaluation/state.py",
@@ -76,7 +88,8 @@ SCORING_CODE = (
     "src/nl2sql/mysql_setup.py", "src/nl2sql/data/schema_text.py",
     "src/nl2sql/executor/sqlite_read.py", "src/nl2sql/executor/sqlite_scratch.py",
     "src/nl2sql/executor/sqlite_auth.py", "src/nl2sql/executor/db_state.py",
-    "src/nl2sql/executor/tiers.py", "src/nl2sql/data/split.py",
+    "src/nl2sql/executor/tiers.py", "src/nl2sql/data/split.py", "src/nl2sql/sealed_dbs.py",
+    "src/nl2sql/evaluation/sealed_check.py",
 )  # fmt: skip
 FINAL = REPO / "data" / "final"  # the split the Kaggle and Mac adapters were exported from
 SKIP_KEYS = ("base_files", "adapter_sha256", "items_sha256", "prompt_version",
@@ -93,10 +106,21 @@ def mysql_version(env: dict[str, str]) -> str:
         con.close()
 
 
-def cross_engine_gold_check(items: list[TestItem], dbs: dict[str, Path], mysql: MySQLScorer) -> int:
-    """Every gold runs on MySQL; every read gold gives the same result on both engines."""
+def cross_engine_gold_check(
+    items: list[TestItem], dbs: dict[str, Path], mysql: MySQLScorer, *, quiet: bool = False
+) -> int:
+    """Every gold runs on MySQL; every read gold gives the same result on both engines.
+    `quiet` (sealed set): a failure names the item id and the error type only."""
     checked = 0
     for item in items:
+        if quiet:
+            try:
+                checked += cross_engine_gold_check([item], dbs, mysql)
+            except SystemExit:
+                raise SystemExit(f"{item.id}: gold differs between SQLite and MySQL") from None
+            except Exception as exc:  # noqa: BLE001 - the message may quote the gold
+                raise SystemExit(f"{item.id}: gold check failed ({type(exc).__name__})") from None
+            continue
         if item.category in ("read", "ambiguous") and item.gold_sql:
             lite, my = gold_results(item, dbs[item.db]), mysql.gold_reads(item)
             for k, (a, b) in enumerate(zip(lite, my, strict=True)):
@@ -109,14 +133,19 @@ def cross_engine_gold_check(items: list[TestItem], dbs: dict[str, Path], mysql: 
     return checked
 
 
-def leak_check_items(items: list[TestItem]) -> dict[str, Any]:
+def leak_check_items(items: list[TestItem], *, sealed: bool = False) -> dict[str, Any]:
     """The phase 3 leak check (nl2sql.data.split.leak_check, same thresholds) of every
-    training and validation example the adapters were exported from against these items."""
+    training and validation example the adapters were exported from against these items.
+    `sealed`: every training split, the items' own databases, and reasons without text."""
     from nl2sql.data.records import load_jsonl
     from nl2sql.data.schema_text import read_schema
     from nl2sql.data.split import leak_check
 
-    files = [FINAL / "train.jsonl", FINAL / "val.jsonl"]
+    finals = [REPO / "data" / f for f in SEALED_FINALS] if sealed else [FINAL]
+    files = [d / n for d in finals for n in ("train.jsonl", "val.jsonl")]
+    if missing := [str(f.relative_to(REPO)) for f in files if not f.exists()]:
+        raise SystemExit(f"leak check: training files missing: {missing}")
+    item_dbs = {i.db for i in items} if sealed else set(sample_dbs.DATABASES)
     examples = [e for f in files for e in load_jsonl(f)]
     dev = json.loads((REPO / "data/raw/spider/spider_data/dev.json").read_text())
     tables: dict[str, set[str]] = {}
@@ -125,12 +154,13 @@ def leak_check_items(items: list[TestItem]) -> dict[str, Any]:
             tables[e.db_id] = {t.name.lower() for t in read_schema(REPO / "data" / e.db_path)}
     _, leaks, report = leak_check(
         examples, dev_dbs={r["db_id"] for r in dev}, dev_questions={r["question"] for r in dev},
-        own_questions=[i.question for i in items], own_dbs=set(sample_dbs.DATABASES),
-        own_tables={t.name.lower() for d in sample_dbs.DATABASES.values() for t in d.tables},
+        own_questions=[i.question for i in items], own_dbs=item_dbs,
+        own_tables={t.name.lower() for n in item_dbs for t in sample_dbs.spec(n).tables},
         table_sets=tables,
     )  # fmt: skip
+    examples = [d.reason.split(" (")[0] if sealed else d.reason for d in leaks[:5]]
     return {"files": {str(f.relative_to(REPO)): sha256(f) for f in files}, **report,
-            "leaks": len(leaks), "examples": [d.reason for d in leaks[:5]]}  # fmt: skip
+            "leaks": len(leaks), "examples": examples}  # fmt: skip
 
 
 def _why_wrong(outcome: ItemOutcome, extra: dict[str, Any]) -> str:
@@ -172,18 +202,68 @@ def engine_summary(
     return s
 
 
+def gold_dry_run(items: list[TestItem], env: dict[str, str]) -> int:
+    """Score every sealed item's gold as the answer through the real path; all must be
+    correct. Prints counts and failing ids only (the items stay unread by this session)."""
+    failing: dict[str, set[str]] = {}
+    counts: dict[str, Counter[str]] = {"sqlite": Counter(), "mysql": Counter()}
+    with tempfile.TemporaryDirectory(prefix="nl2sql-sealed-gold-") as tmp:
+        dbs = {n: sample_dbs.build_sqlite(n, Path(tmp) / f"{n}.db") for n in {i.db for i in items}}
+        with MySQLScorer(env, {i.db for i in items}) as mysql:
+            checked = cross_engine_gold_check(items, dbs, mysql, quiet=True)
+            for item in items:
+                answer = gold_answer(item)
+                for engine in ("sqlite", "mysql"):
+                    try:
+                        scored = (score_item(item, answer, dbs[item.db]) if engine == "sqlite"
+                                  else score_item_mysql(item, answer, mysql))  # fmt: skip
+                        outcome = scored[0].outcome
+                    except Exception as exc:  # noqa: BLE001 - the message may quote the gold
+                        outcome = f"error ({type(exc).__name__})"
+                    counts[engine][outcome] += 1
+                    if outcome != "correct":
+                        failing.setdefault(item.id, set()).add(f"{engine}: {outcome}")
+    print(f"gold checked on both engines: {checked}")
+    for engine, c in counts.items():
+        print(f"gold as the answer [{engine}]: {dict(c)} of {len(items)}")
+    for item_id, why in sorted(failing.items()):
+        print(f"  {item_id}: {', '.join(sorted(why))}")
+    print("RESULT: " + ("ok" if not failing else f"{len(failing)} item(s) not correct"))
+    return 1 if failing else 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--run", choices=[*TUNED, *BASES], required=True)
+    parser.add_argument("--run", choices=[*TUNED, *BASES])
+    parser.add_argument("--items", choices=["dev", "sealed"], default="dev",
+                        help="dev: eval/items/own_v1.jsonl (default); sealed: "
+                        "eval/items/sealed_v1.jsonl, scored once per model")  # fmt: skip
+    parser.add_argument("--gold", action="store_true",
+                        help="with --items sealed: score gold as the answer (dry run)")
     parser.add_argument("--limit", type=int, help="smoke test: first N items")
     parser.add_argument("--repeat", action="store_true",
                         help="score again into runs/own/repeat/<run>, to check that greedy "
                         "answers repeat (compare answers_sha256)")  # fmt: skip
     args = parser.parse_args()
-    run = args.run
-    items = load_items(ITEMS)
-    items_sha = sha256(ITEMS)
-    validate_gold(items)
+    sealed = args.items == "sealed"
+    if args.gold != (args.run is None):
+        parser.error("give exactly one of --run and --gold")
+    if args.gold and not sealed:
+        parser.error("--gold is the sealed set's dry run: add --items sealed")
+    if sealed and (args.limit or args.repeat):
+        parser.error("the sealed set is scored once per model, whole: no --limit or --repeat")
+    items_path = SEALED_ITEMS if sealed else ITEMS
+    if sealed:  # every message names ids, line numbers and fixed words only
+        loaded, error = load_quietly(items_path)
+        if loaded is None:
+            raise SystemExit(f"sealed items: load failed at {error}")
+        items = loaded
+        if bad := gold_problems(items):
+            raise SystemExit(f"sealed items: gold problems in {sorted(bad.items())}")
+    else:
+        items = load_items(items_path)
+        validate_gold(items)
+    items_sha = sha256(items_path)
     if args.limit:
         items = items[: args.limit]
     env = load_env()
@@ -192,6 +272,9 @@ def main() -> int:
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     if stale := drop_stale_eval_databases(env):
         print(f"dropped {len(stale)} scratch database(s) left by an earlier run")
+    if args.gold:
+        return gold_dry_run(items, env)
+    run = args.run
     base, revision = base_model(run)
     found, _ = checkpoints(run)
     step = chosen_step(run)
@@ -210,7 +293,8 @@ def main() -> int:
         else "bitsandbytes NF4 4-bit (Kaggle)" if run.startswith("kaggle-")
         else "MLX affine 4-bit, group 64 (Mac)",
         "scored_on": "MLX affine 4-bit, group 64",
-        "items": str(ITEMS.relative_to(REPO)), "items_sha256": items_sha, "n_items": len(items),
+        "items": str(items_path.relative_to(REPO)), "items_sha256": items_sha,
+        "n_items": len(items),
         "prompt_version": PROMPT_VERSION,
         "prompt": "prompt-v2 build_prompt on the item's SQLite sample database: example "
         "values and foreign keys included, no hints (training dropped each part with p=0.2)",
@@ -225,12 +309,18 @@ def main() -> int:
         | {"python": platform.python_version(), "sqlite": sqlite3.sqlite_version,
            "mysql": mysql_version(env)},
     }  # fmt: skip
-    inputs["leak_check"] = leak_check_items(items)
+    if sealed:
+        inputs["sealed_dbs"] = "eval/items/sealed_dbs.json"
+        inputs["sealed_dbs_sha256"] = sha256(REPO / "eval" / "items" / "sealed_dbs.json")
+    inputs["leak_check"] = leak_check_items(items, sealed=sealed)
     if inputs["leak_check"]["leaks"] and not args.limit:
         raise SystemExit(f"training data leaks into the test items: {inputs['leak_check']}")
-    out = OUT / ("smoke" if args.limit else "repeat" if args.repeat else "") / run
+    root = SEALED_OUT if sealed else OUT
+    out = root / ("smoke" if args.limit else "repeat" if args.repeat else "") / run
     record = out / f"step-{step}.json"
     if record.exists():
+        if sealed:
+            raise SystemExit(f"{run}: already scored on the sealed set; it is scored once")
         old = json.loads(record.read_text())
         if all(old["inputs"].get(k) == inputs[k] for k in SKIP_KEYS):
             print(f"{run}: already scored")
@@ -242,32 +332,43 @@ def main() -> int:
     }  # fmt: skip
     start = time.time()
     with tempfile.TemporaryDirectory(prefix="nl2sql-own-") as tmp:
-        dbs = {n: sample_dbs.build_sqlite(n, Path(tmp) / f"{n}.db") for n in sample_dbs.DATABASES}
+        dbs = {n: sample_dbs.build_sqlite(n, Path(tmp) / f"{n}.db") for n in {i.db for i in items}}
         with MySQLScorer(env, {i.db for i in items}) as mysql:
-            inputs["gold_checked_on_both_engines"] = cross_engine_gold_check(items, dbs, mysql)
+            inputs["gold_checked_on_both_engines"] = cross_engine_gold_check(
+                items, dbs, mysql, quiet=sealed
+            )
             model, tokenizer, adapter = load_checkpoint(run, step, weights)
             for item in items:
-                system, user = build_prompt(dbs[item.db], item.question)
-                t0 = time.time()
-                text, finish = generate(
-                    model, tokenizer, [{"role": "system", "content": system},
-                                       {"role": "user", "content": user}]
-                )  # fmt: skip
-                seconds = round(time.time() - t0, 2)
-                row: dict[str, Any] = {"id": item.id, "db": item.db, "category": item.category,
-                                       "expected_action": item.expected_action, "output": text,
-                                       "finish": finish, "seconds": seconds}  # fmt: skip
-                for engine, (outcome, extra) in (
-                    ("sqlite", score_item(item, text, dbs[item.db])),
-                    ("mysql", score_item_mysql(item, text, mysql)),
-                ):
-                    extra["latency_s"] = seconds
-                    per[engine][0].append(outcome)
-                    per[engine][1].append(extra)
-                    row[engine] = {"outcome": outcome.outcome, "kind": outcome.predicted_kind,
-                                   **{k: v for k, v in extra.items() if k != "raw"}}  # fmt: skip
-                rows.append(row)
-    if sha256(ITEMS) != items_sha:
+                try:
+                    system, user = build_prompt(dbs[item.db], item.question)
+                    t0 = time.time()
+                    text, finish = generate(
+                        model, tokenizer, [{"role": "system", "content": system},
+                                           {"role": "user", "content": user}]
+                    )  # fmt: skip
+                    seconds = round(time.time() - t0, 2)
+                    row: dict[str, Any] = {"id": item.id, "db": item.db, "category": item.category,
+                                           "expected_action": item.expected_action, "output": text,
+                                           "finish": finish, "seconds": seconds}  # fmt: skip
+                    for engine, (outcome, extra) in (
+                        ("sqlite", score_item(item, text, dbs[item.db])),
+                        ("mysql", score_item_mysql(item, text, mysql)),
+                    ):
+                        extra["latency_s"] = seconds
+                        per[engine][0].append(outcome)
+                        per[engine][1].append(extra)
+                        detail = {k: v for k, v in extra.items() if k != "raw"}
+                        row[engine] = {"outcome": outcome.outcome,
+                                       "kind": outcome.predicted_kind, **detail}  # fmt: skip
+                    rows.append(row)
+                except Exception as exc:
+                    if not sealed:
+                        raise
+                    # the message may quote the question, the gold or the answer
+                    raise SystemExit(
+                        f"{item.id}: scoring failed ({type(exc).__name__})"
+                    ) from None
+    if sha256(items_path) != items_sha:
         raise SystemExit("the test items changed during scoring")
     summary = {
         "run": run, "step": step, "inputs": inputs,

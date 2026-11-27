@@ -33,6 +33,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
 
+from nl2sql import sample_dbs
 from nl2sql.evaluation.items import TestItem, gold_for
 from nl2sql.evaluation.scoring import normalise_value
 from nl2sql.executor.db_state import DbState, Row, snapshot
@@ -109,7 +110,7 @@ def _default(value: object) -> object:
 def _datetime_columns(db_name: str | None, *states: DbState) -> frozenset[tuple[str, str]]:
     """DATETIME columns of the named sample database (any, if None), plus every column a
     state declares DATETIME or TIMESTAMP (a table or column the statement created)."""
-    dbs = [DATABASES[db_name]] if db_name is not None else list(DATABASES.values())
+    dbs = [sample_dbs.spec(db_name)] if db_name is not None else list(DATABASES.values())
     spec = {
         (t.name, c.name) for db in dbs for t in db.tables for c in t.columns
         if c.type is ColType.DATETIME
