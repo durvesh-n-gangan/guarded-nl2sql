@@ -33,7 +33,8 @@ import time
 import zlib
 from collections import Counter
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -70,7 +71,7 @@ MAX_QUESTION_WORDS = 25
 MAX_CLARIFY_WORDS = 30
 MAX_CLARIFY_CHARS = 300
 MAX_FACT_LINES = 40
-MIN_GAP = 0.25  # two cut-offs on one column at least this share of its range apart
+MIN_GAP = 0.15  # share of a column's values that must lie between two cut-offs on it
 MIN_ROWS = 2
 
 # The v2 cue phrases: vagueness a person rarely types, which makes the clarify case easy to spot.
@@ -154,11 +155,19 @@ class Stats:
     q3: float
     hi: float
     avg: float
+    values: tuple[float, ...] = ()  # sorted, for the share of values between two cut-offs
 
 
 def column_stats(db: Path) -> dict[tuple[str, str], Stats]:
     """(table, column) -> spread of each numeric column that is not a key or an id, read on a
-    read-only connection from schema names only."""
+    read-only connection from schema names only; cached per database file."""
+    stat = db.stat()
+    return dict(_column_stats(str(db.resolve()), stat.st_mtime_ns, stat.st_size))
+
+
+@lru_cache(maxsize=8)
+def _column_stats(path: str, _mtime: int, _size: int) -> dict[tuple[str, str], Stats]:
+    db = Path(path)
     con = _open(db)
     out: dict[tuple[str, str], Stats] = {}
     try:
@@ -182,7 +191,7 @@ def column_stats(db: Path) -> dict[tuple[str, str], Stats]:
                     n = len(values)
                     out[(table.name.lower(), col.name.lower())] = Stats(
                         n, values[0], values[n // 4], values[n // 2], values[(3 * n) // 4],
-                        values[-1], sum(values) / n,
+                        values[-1], sum(values) / n, tuple(values),
                     )  # fmt: skip
     finally:
         con.close()
@@ -204,47 +213,116 @@ def numeric_facts(db: Path) -> str:
     return "\n".join(lines[:MAX_FACT_LINES])
 
 
-def _cutoffs(sql: str) -> list[tuple[str, float]] | None:
-    """(column, number) for each comparison of a column with a number; None if unparsable."""
+_COMPARISONS = (exp.GT, exp.GTE, exp.LT, exp.LTE, exp.EQ, exp.NEQ)
+
+
+def _number(node: exp.Expression) -> float | None:
+    if isinstance(node, exp.Neg):
+        inner = _number(node.this)
+        return None if inner is None else -inner
+    if isinstance(node, exp.Literal) and not node.is_string:
+        try:
+            return float(node.this)
+        except ValueError:
+            return None
+    return None
+
+
+def _cutoffs(sql: str) -> tuple[list[tuple[str, bool, float]], list[float]] | None:
+    """((key, is_column, number) for each comparison or BETWEEN of an expression with a number,
+    every number in the query); None if unparsable. The key is a column's name, or the
+    expression's SQL for an aggregate or arithmetic (mle-reviewer: HAVING count(*) > 1)."""
     try:
         root = sqlglot.parse_one(sql, read="sqlite")
     except SqlglotError:
         return None
-    found = []
-    for node in root.find_all(exp.GT, exp.GTE, exp.LT, exp.LTE):
-        sides = (node.this, node.expression)
-        col = next((x for x in sides if isinstance(x, exp.Column)), None)
-        lit = next((x for x in sides if isinstance(x, exp.Literal) and not x.is_string), None)
-        if col is not None and lit is not None:
-            found.append((col.name.lower(), float(lit.this)))
-    return found
+    found: list[tuple[str, bool, float]] = []
+
+    def add(side: exp.Expression, value: float) -> None:
+        if isinstance(side, exp.Column):
+            found.append((side.name.lower(), True, value))
+        else:
+            found.append((side.sql(dialect="sqlite").lower(), False, value))
+
+    for node in root.find_all(*_COMPARISONS):
+        left, right = node.this, node.expression
+        for side, other in ((left, right), (right, left)):
+            value = _number(other)
+            if value is not None and _number(side) is None:
+                add(side, value)
+                break
+    for between in root.find_all(exp.Between):
+        for bound in (between.args.get("low"), between.args.get("high")):
+            value = _number(bound) if bound is not None else None
+            if value is not None:
+                add(between.this, value)
+    numbers = [v for n in root.find_all(exp.Literal, exp.Neg) if (v := _number(n)) is not None
+               and not isinstance(n.parent, exp.Neg)]  # fmt: skip
+    limit = root.args.get("limit")
+    if limit is not None and (v := _number(limit.expression)) is not None:
+        numbers.remove(v)
+    return found, numbers
+
+
+def _share_between(values: Sequence[float], x: float, y: float) -> float:
+    lo, hi = min(x, y), max(x, y)
+    return sum(lo < v <= hi for v in values) / len(values) if values else 1.0
 
 
 def threshold_problem(db: Path, a: str, b: str) -> str | None:
-    """Two cut-offs a person would offer: not 0 or 1, and on one column at least ``MIN_GAP``
-    of its range apart (pilot 1: 157 vs 160, 'less than 1')."""
+    """Two cut-offs a person would offer (pilot 1: 157 vs 160, 'less than 1'): no cut-off of 0
+    or 1; on a column shared by both readings, at least ``MIN_GAP`` of its values lie between
+    the two; on an aggregate, the two differ by at least 2 and by half the smaller. Numbers the
+    readings differ in that are not cut-offs fail closed."""
     ca, cb = _cutoffs(a), _cutoffs(b)
     if ca is None or cb is None:
         return "cut-offs unreadable"
-    if any(v in (0.0, 1.0) for _, v in ca + cb):
+    (cuts_a, nums_a), (cuts_b, nums_b) = ca, cb
+    if any(v in (0.0, 1.0) for _, _, v in cuts_a + cuts_b):
         return "cut-off 0 or 1"
+    classified = {v for _, _, v in cuts_a + cuts_b}
+    differing = (Counter(nums_a) - Counter(nums_b)) + (Counter(nums_b) - Counter(nums_a))
+    if any(v not in classified for v in differing):
+        return "cut-off not readable"
     stats = column_stats(db)
-    spans = {c: s.hi - s.lo for (_, c), s in stats.items()}
-    for (col, x), (col_b, y) in zip(
-        sorted(set(ca) - set(cb)), sorted(set(cb) - set(ca)), strict=False
-    ):
-        span = spans.get(col)
-        if col == col_b and span and abs(x - y) < MIN_GAP * span:
-            return "cut-offs too close"
+    names = Counter(c for _, c in stats)
+    values = {c: st.values for (_, c), st in stats.items() if names[c] == 1}  # unambiguous only
+    keys = {k for k, _, _ in cuts_a} & {k for k, _, _ in cuts_b}
+    for key in sorted(keys):
+        xs = {v for k, _, v in cuts_a if k == key}
+        ys = {v for k, _, v in cuts_b if k == key}
+        pairs = [(x, y) for x in xs - ys for y in ys - xs]
+        if not pairs:
+            continue
+        column = next(c for k, c, _ in cuts_a if k == key)
+        for x, y in pairs:
+            if column:
+                if key in values and _share_between(values[key], x, y) < MIN_GAP:
+                    return "cut-offs too close"
+            elif abs(x - y) < max(2.0, 0.5 * min(abs(x), abs(y))):
+                return "cut-offs too close"
     return None
+
+
+def _aggregate_only(root: exp.Expr) -> bool:
+    """One row by construction: an aggregate with no GROUP BY (count(*) WHERE x > 400)."""
+    if not isinstance(root, exp.Select) or root.find(exp.Group) is not None:
+        return False
+    return any(e.find(exp.AggFunc) is not None for e in root.expressions)
 
 
 def _rows_problem(db: Path, reading: _Reading) -> str | None:
     """A threshold reading keeps some rows and leaves some out (pilot 1: 'rank 25 or higher'
-    matched every film)."""
+    matched every film); a single aggregate row is allowed."""
+    try:
+        root = sqlglot.parse_one(reading.target, read="sqlite")
+    except SqlglotError:
+        return "row count unreadable"
+    if _aggregate_only(root):
+        return None
     if len(reading.result.rows) < MIN_ROWS:
         return "too few rows"
-    if len(reading.tables) == 1 and "GROUP BY" not in reading.target.upper():
+    if len(reading.tables) == 1 and root.find(exp.Group) is None:
         try:
             count = f"SELECT count(*) FROM {_q(reading.tables[0])}"  # noqa: S608 - a schema name
             total = int(str(run_read(db, count).rows[0][0]))
@@ -255,10 +333,37 @@ def _rows_problem(db: Path, reading: _Reading) -> str | None:
     return None
 
 
+def rows_apart(a: ReadResult, b: ReadResult) -> bool:
+    """Two threshold readings differ by at least 2 rows, or 10% of the larger (one row apart
+    is a coincidence of the data, not two meanings); single aggregate rows only need to differ."""
+    ra, rb = Counter(map(tuple, a.rows)), Counter(map(tuple, b.rows))
+    if len(a.rows) == len(b.rows) == 1:
+        return ra != rb
+    apart = sum(((ra - rb) + (rb - ra)).values())
+    return apart >= max(2, 0.1 * max(len(a.rows), len(b.rows)))
+
+
+def _resolve(key: exp.Expression, root: exp.Select) -> exp.Expression | None:
+    """An ORDER BY key as an expression over the source rows: ordinals and aliases resolved;
+    None if an ordinal is out of range."""
+    if isinstance(key, exp.Literal) and not key.is_string:
+        index = int(key.this) - 1
+        if not 0 <= index < len(root.expressions):
+            return None
+        chosen: exp.Expression = root.expressions[index]
+        return chosen.this if isinstance(chosen, exp.Alias) else chosen
+    aliases: dict[str, exp.Expression] = {
+        e.alias.lower(): e.this for e in root.expressions if isinstance(e, exp.Alias)
+    }
+    if isinstance(key, exp.Column) and not key.table and key.name.lower() in aliases:
+        return aliases[key.name.lower()]
+    return key
+
+
 def tie_at_top(db: Path, sql: str) -> bool:
-    """A top-1 reading whose first ORDER BY key is tied between the first two rows, so LIMIT 1
-    picks one at random (pilot 1: folk and pop tied at 9). Fails closed (True) when the check
-    cannot run."""
+    """A top-1 reading whose first two rows are equal on every ORDER BY key, so LIMIT 1 picks one
+    at random (pilot 1: folk and pop tied at 9). Fails closed (True) when the check cannot run
+    or the reading uses OFFSET."""
     try:
         root = sqlglot.parse_one(sql, read="sqlite")
     except SqlglotError:
@@ -269,18 +374,31 @@ def tie_at_top(db: Path, sql: str) -> bool:
     order = root.args.get("order")
     if limit is None or order is None or limit.expression.sql() != "1":
         return False
-    key = order.expressions[0].this
-    aliases = {e.alias.lower(): e.this for e in root.expressions if isinstance(e, exp.Alias)}
-    if isinstance(key, exp.Column) and not key.table and key.name.lower() in aliases:
-        key = aliases[key.name.lower()]
+    if root.args.get("offset") is not None:
+        return True
+    keys = [_resolve(o.this, root) for o in order.expressions]
+    if any(k is None for k in keys):
+        return True
     probe = root.copy()
-    probe.set("expressions", [key.copy()])
+    probe.set("expressions", [k.copy() for k in keys if k is not None])
+    ordered = []
+    for o, k in zip(order.expressions, keys, strict=True):
+        copy = o.copy()
+        copy.set("this", k.copy() if k is not None else None)
+        ordered.append(copy)
+    probe.set("order", exp.Order(expressions=ordered))
     probe.set("limit", exp.Limit(expression=exp.Literal.number(2)))
+    probe.set("distinct", None)  # DISTINCT would fold the tied keys into one row
     try:
         rows = run_read(db, probe.sql(dialect="sqlite")).rows
     except ReadRefused:
         return True
     return len(rows) == 2 and rows[0] == rows[1]
+
+
+def _phrase_pattern(phrase: str) -> str:
+    """Each word of a column-name phrase, in order, allowing a plural."""
+    return r"\b" + r"\s+".join(re.escape(w) + r"(?:e?s)?" for w in phrase.split()) + r"\b"
 
 
 def column_phrases(db: Path) -> list[str]:
@@ -289,7 +407,9 @@ def column_phrases(db: Path) -> list[str]:
     out: set[str] = set()
     for table in read_schema(db):
         for name in (table.name, *(c.name for c in table.columns)):
-            words = re.sub(r"([a-z])([A-Z])", r"\1 \2", name).replace("_", " ").lower().split()
+            split = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", name)
+            split = re.sub(r"([A-Z])([A-Z][a-z])", r"\1 \2", split)
+            words = re.findall(r"[a-z0-9]+", split.lower())
             if len(words) >= 2:
                 out.add(" ".join(words))
     return sorted(out)
@@ -435,7 +555,8 @@ _STOP = frozenset(
         r"\w+",
         "a an the of to in on for by and or with is are be was were do does did how many much "
         "what which who whom whose when where each every all any per have has had there their "
-        "its it as at from than that this these those only",
+        "its it as at from than that this these those only most highest largest biggest top best "
+        "greatest lowest least fewest smallest",
     )
 )
 
@@ -454,13 +575,23 @@ def _judge(teacher: Teacher, schema: str, question: str, seed: int) -> str:
     return "unclear"
 
 
+def _stem(word: str) -> str:
+    for suffix in ("ies", "es", "s", "ing", "ed", "ful", "ly"):
+        if len(word) > len(suffix) + 3 and word.endswith(suffix):
+            word = word[: -len(suffix)]
+            break
+    return word[:5]
+
+
 def _tokens(text: str) -> set[str]:
-    return {w[:5] for w in re.findall(r"[a-z0-9.]+", text.lower()) if w not in _STOP}
+    return {_stem(w) for w in re.findall(r"[a-z0-9.]+", text.lower()) if w not in _STOP}
 
 
 def names_both(p: Proposal) -> bool:
-    """The clarifying question names something that sets each reading apart (a cut-off, a
-    measure, a status), not just "Can you be more specific?" (mle-reviewer M1)."""
+    """The clarifying question names each reading (a cut-off, a measure), not just "Can you be
+    more specific?" (mle-reviewer M1): for each reading, a word only that reading has, if it
+    has one. Words are compared by a rough stem, so plurals and word forms count, and
+    superlatives ("most", "highest") do not set a reading apart (re-review)."""
     said = _tokens(p.clarify)
     a, b, vague = _tokens(p.a_question), _tokens(p.b_question), _tokens(p.question)
     return all(not own or own & said for own in (a - b - vague, b - a - vague))
@@ -528,7 +659,7 @@ def check_group(
         return drop(problem)
     lowered = " ".join(re.findall(r"[a-z0-9]+", p.question.lower()))
     phrase = next(
-        (ph for ph in column_phrases(db) if re.search(rf"\b{re.escape(ph)}\b", lowered)), None
+        (ph for ph in column_phrases(db) if re.search(_phrase_pattern(ph), lowered)), None
     )
     if phrase is not None:
         return drop(f"column name in question: {phrase}")
@@ -552,6 +683,8 @@ def check_group(
             return drop(f"reading {role}: {rows}")
     if kind == "threshold" and (cut := threshold_problem(db, a.target, b.target)) is not None:
         return drop(cut)
+    if kind == "threshold" and not rows_apart(a.result, b.result):
+        return drop("readings one row apart")
     question_key, pair_key = _keys(p.question, a.target, b.target)
     if pair_key in seen:
         return drop("duplicate")
@@ -619,6 +752,7 @@ def config_digest(
                         MAX_FACT_LINES], "facts": "numeric-v2",
              "rules": ["distinct-only", "names-both", "judge", "cutoffs", "rows", "tie",
                        "column-phrase"], "min_gap": MIN_GAP, "min_rows": MIN_ROWS,
+             "rounds": ROUNDS, "rules_v": "3.1b",
              "judge": JUDGE_SYSTEM, "stop": sorted(_STOP),
              "version": PROMPT_VERSION, "sample_rows": [3, 30],
              "per_call": per_call, "per_database": per_database, "seed": seed,
@@ -643,6 +777,17 @@ def _replace(path: Path, text: str) -> None:
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_text(text, encoding="utf-8")
     os.replace(tmp, path)
+
+
+ROUNDS = {"measure": 2}  # two proposal calls per database for measure (pilot 1: 2 of 20)
+
+
+def _reason_key(reason: str) -> str:
+    """A drop reason without its detail; 'reading a: x' and 'reading b: x' count together."""
+    parts = reason.split(": ")
+    if parts[0] in ("reading a", "reading b") and len(parts) > 1:
+        return f"reading: {parts[1]}"
+    return parts[0]
 
 
 def generate(
@@ -681,7 +826,7 @@ def generate(
     kept_units: Counter[str] = Counter()
     for r in _whole_groups(out):
         if r["meta"]["role"] == "clarify":
-            kept_units[f"{r['db_id']}|{r['meta']['kind']}"] += 1
+            kept_units[str(r["meta"].get("unit", ""))] += 1
             a_sql, b_sql = r["meta"]["readings"]
             seen.update(_keys(str(r["question"]), a_sql, b_sql))
             per_kind[str(r["meta"]["kind"])] += 1
@@ -690,18 +835,17 @@ def generate(
         if timed_out:
             break
         schema, rows_text = "", ""
-        for kind in kinds:
-            unit = f"{db.stem}|{kind}"
+        units = [(kind, rnd) for kind in kinds for rnd in range(ROUNDS.get(kind, 1))]
+        for kind, rnd in units:
+            unit = f"{db.stem}|{kind}|{rnd}"
             if unit in done or per_kind[kind] >= target_per_kind:
                 continue
             if max_seconds is not None and time.monotonic() - started >= max_seconds:
                 timed_out = True
                 break
             if not schema:
-                schema, rows_text = (
-                    render(read_schema(db)),
-                    sample_rows(db, per_table=3, max_chars=30),
-                )
+                schema = render(read_schema(db))
+                rows_text = sample_rows(db, per_table=3, max_chars=30)
                 facts = numeric_facts(db)
                 if facts:
                     rows_text += f"\n\nNumeric columns:\n{facts}"
@@ -720,12 +864,13 @@ def generate(
                     break
                 # the question's hash keeps ids unique when a resumed unit proposes again
                 tag = zlib.crc32(_wording(p.question).encode()) % 1_000_000
-                group = f"clarread-{db.stem}-{kind}-{k}-{tag:06d}"
+                group = f"clarread-{db.stem}-{kind}-{rnd}{k}-{tag:06d}"
                 result = check_group(teacher, db, data_root, schema, p, group, kind, seen,
                                      seed=unit_seed)  # fmt: skip
                 if isinstance(result, list):
+                    rows = [replace(e, meta={**e.meta, "unit": unit}) for e in result]
                     with out.open("a", encoding="utf-8") as f:
-                        f.write("".join(e.to_json() + "\n" for e in result))
+                        f.write("".join(e.to_json() + "\n" for e in rows))
                     per_kind[kind] += 1
                     kept_here += 1
                     kept_units[unit] += 1
@@ -734,9 +879,7 @@ def generate(
             _append(progress_path, unit)
             done.add(unit)
     kept = _complete_rows(out)
-    reasons = Counter(
-        json.loads(line)["reason"].split(":")[0] for line in _read_lines(dropped_path)
-    )
+    reasons = Counter(_reason_key(json.loads(line)["reason"]) for line in _read_lines(dropped_path))
     checks = Counter(str(r["meta"]["check_kind"]) for r in kept if r["meta"]["role"] == "clarify")
     return {
         "groups": sum(per_kind.values()),

@@ -146,3 +146,23 @@ Per the plan fixed before the run, the full run does not start. Nothing goes to 
 - Re-pilot on the same 20 shuffled databases, every kept group reviewed (all, if under 30) with
   the same rubric; the full run starts only if the quality bars hold and the projected count
   reaches 100.
+
+Reviews of the rework (e344d81), applied before the re-pilot:
+
+- security-reviewer: APPROVE WITH WARNINGS, no CRITICAL/HIGH. Fixed: column statistics cached
+  per database file; tie probe resolves ORDER BY ordinals (a false tie on `ORDER BY 2`) and
+  drops DISTINCT; GROUP BY found by parsing, not a substring; a column name shared by two
+  tables is not used for the gap.
+- mle-reviewer: APPROVE WITH WARNINGS with changes. Fixed: (H) the gap is now the share of the
+  column's values between the two cut-offs (at least 15%), not a share of its range, which
+  dropped quartile pairs on skewed columns; cut-offs are paired by column, not by sort order;
+  aggregate, negative and BETWEEN cut-offs are read (an aggregate pair must differ by at least
+  2 and half the smaller), and readings that differ in a number the check cannot classify are
+  dropped. (M) `names_both` compares rough stems and ignores superlatives; measure gets two
+  proposal calls per database; the tie check compares all ORDER BY keys and drops OFFSET;
+  threshold readings must differ by at least 2 rows (or 10%); an aggregate-only reading may
+  be one row; drop reasons for reading a and b are counted together. (L) column phrases allow
+  plurals and split acronyms. Not changed: the 100,000-value cap and the 40-line fact cap
+  (Spider databases are small); multi-table "matches every row" is not checked.
+- Count bar for measure kept at 30 (the user's agreed bar); if the re-pilot projects below it
+  with quality bars met, that goes to the user.

@@ -427,8 +427,18 @@ def _pair(a_q: str, a_sql: str, b_q: str, b_sql: str, question: str = "Which ord
 @pytest.mark.parametrize(
     ("a", "b", "problem"),
     [
-        ("SELECT id FROM orders WHERE total > 19", "SELECT id FROM orders WHERE total > 21",
+        ("SELECT id FROM orders WHERE total > 19", "SELECT id FROM orders WHERE total > 21", None),
+        ("SELECT count(*) FROM orders GROUP BY customer_id HAVING count(*) > 2",
+         "SELECT count(*) FROM orders GROUP BY customer_id HAVING count(*) > 3",
          "cut-offs too close"),
+        ("SELECT id FROM orders WHERE total > 15 LIMIT 5",
+         "SELECT id FROM orders WHERE total > 25 LIMIT 5", None),
+        ("SELECT id FROM orders WHERE total > 15", "SELECT id FROM orders WHERE total > 15 + 10",
+         "cut-off not readable"),
+        ("SELECT id FROM orders WHERE total BETWEEN 15 AND 25",
+         "SELECT id FROM orders WHERE total BETWEEN 15 AND 31", None),
+        ("SELECT id FROM orders WHERE total > -5", "SELECT id FROM orders WHERE total > 0",
+         "cut-off 0 or 1"),
         ("SELECT id FROM orders WHERE total > 25", "SELECT id FROM orders WHERE total > 15", None),
         ("SELECT id FROM orders WHERE items > 1", "SELECT id FROM orders WHERE total > 15",
          "cut-off 0 or 1"),
@@ -440,11 +450,23 @@ def test_threshold_cut_offs(db: Path, a: str, b: str, problem: str | None) -> No
     assert threshold_problem(db, a, b) == problem
 
 
-def test_close_cut_offs_drop_the_group(db: Path, root: Path) -> None:
+def test_readings_one_row_apart_drop_the_group(db: Path, root: Path) -> None:
     p, teacher = _pair("Which orders have a total above 19?", "SELECT id FROM orders WHERE total > 19",
                        "Which orders have a total above 21?", "SELECT id FROM orders WHERE total > 21",
                        clarify="A total above 19, or above 21?")  # fmt: skip
-    assert _reason(run(teacher, db, root, p)) == "cut-offs too close"
+    assert _reason(run(teacher, db, root, p)) == "readings one row apart"
+
+
+def test_cut_offs_with_few_values_between_are_too_close(tmp_path: Path) -> None:
+    db = build(tmp_path / "n.sqlite", ["create table t (id integer primary key, size integer)",
+               "insert into t (size) values " + ", ".join(f"({i})" for i in range(2, 42))])  # fmt: skip
+    near = threshold_problem(
+        db, "SELECT id FROM t WHERE size > 20", "SELECT id FROM t WHERE size > 22"
+    )
+    far = threshold_problem(
+        db, "SELECT id FROM t WHERE size > 10", "SELECT id FROM t WHERE size > 30"
+    )
+    assert (near, far) == ("cut-offs too close", None)
 
 
 def test_a_threshold_reading_matching_every_row_is_dropped(db: Path, root: Path) -> None:
@@ -484,6 +506,13 @@ COUNTED = (
         ("SELECT id FROM orders ORDER BY nope DESC LIMIT 1", True),
         ("SELECT (", True),
         ("SELECT 1 UNION SELECT 2", False),
+        ("SELECT c.name, count(*) FROM customers AS c JOIN orders AS o "
+         "ON o.customer_id = c.id GROUP BY c.id ORDER BY 2 DESC LIMIT 1", True),
+        ("SELECT c.name, sum(o.total) FROM customers AS c JOIN orders AS o "
+         "ON o.customer_id = c.id GROUP BY c.id ORDER BY 2 DESC LIMIT 1", False),
+        ("SELECT id FROM orders ORDER BY 5 LIMIT 1", True),
+        ("SELECT DISTINCT items FROM orders ORDER BY items DESC LIMIT 1", False),
+        ("SELECT DISTINCT customer_id FROM orders ORDER BY total DESC LIMIT 1", True),
     ],
 )  # fmt: skip
 def test_tie_at_top(db: Path, sql: str, tied: bool) -> None:
@@ -506,3 +535,48 @@ def test_column_phrases_split_snake_and_camel_case(db: Path) -> None:
 def test_a_column_name_in_the_question_drops_the_group(db: Path, root: Path) -> None:
     p = Proposal(**{**GOOD.__dict__, "question": "Which orders were placed at a late hour?"})
     assert _reason(run(Teacher([p]), db, root, p)) == "column name in question: placed at"
+
+
+@pytest.mark.parametrize(
+    ("a_q", "b_q", "clarify", "ok"),
+    [
+        ("Which event has the highest percentage of successful launches?",
+         "Which event has the most successful launches?",
+         "Highest success rate by percentage, or by number of successful launches?", True),
+        (GOOD.a_question, GOOD.b_question, "Can you be more specific?", False),
+        (GOOD.a_question, GOOD.b_question, "Do you mean a total of at least 30?", False),
+    ],
+)  # fmt: skip
+def test_names_both_counts_word_forms(a_q: str, b_q: str, clarify: str, ok: bool) -> None:
+    assert names_both(Proposal("Which events are best?", a_q, "x", b_q, "y", clarify)) is ok
+
+
+def test_plural_and_acronym_column_phrases(tmp_path: Path) -> None:
+    db = build(tmp_path / "c.sqlite", ["create table p (id integer primary key, Launch_Year int,"
+                                       " HTTPServer text)"])  # fmt: skip
+    assert column_phrases(db) == ["http server", "launch year"]
+
+
+def test_a_plural_column_phrase_drops_the_group(tmp_path: Path) -> None:
+    db = build(tmp_path / "data" / "s" / "s.sqlite", SHOP)
+    p = Proposal(**{**GOOD.__dict__, "question": "Which orders have late placed ats?"})
+    out = run(Teacher([p]), db, tmp_path / "data", p)
+    assert _reason(out) == "column name in question: placed at"
+
+
+def test_an_aggregate_threshold_reading_may_be_one_row(db: Path, root: Path) -> None:
+    p, teacher = _pair("How many orders have a total of at least 30?",
+                       "SELECT count(*) FROM orders WHERE total >= 30",
+                       "How many orders have a total of at least 15?",
+                       "SELECT count(*) FROM orders WHERE total >= 15",
+                       question="How many orders are large?",
+                       clarify="A total of at least 30, or at least 15?")  # fmt: skip
+    assert isinstance(run(teacher, db, root, p), list)
+
+
+def test_measure_gets_two_proposal_rounds(db: Path, root: Path, tmp_path: Path) -> None:
+    teacher = Teacher([])
+    progress = generate(teacher, [db], root, tmp_path / "w" / "raw.jsonl", target_per_kind=5,
+                        kinds=("measure", "threshold"), config={})  # fmt: skip
+    assert teacher.calls.count("propose") == 3
+    assert progress["units_done"] == 3
