@@ -14,7 +14,7 @@ say() { echo "$(date '+%Y-%m-%d %H:%M:%S') $*" >> "$LOG"; }
 
 say "own-write generation starting (pid $$)"
 rm -f "$PAUSE" "$STOPPED"
-GUARD_PATTERN='python scripts/build_dataset\.py (variants|clarify_teacher|own_writes|own_inserts|own_reads|own_reads_smoke)' nohup scripts/memory_guard.sh "$LOG" "$$" \
+GUARD_PATTERN='python scripts/build_dataset\.py (variants|clarify_teacher|own_writes|own_inserts|own_reads|own_reads_smoke|clarify_readings|clarify_readings_smoke)' nohup scripts/memory_guard.sh "$LOG" "$$" \
     > /dev/null 2>&1 &
 
 for attempt in $(seq 1 20); do

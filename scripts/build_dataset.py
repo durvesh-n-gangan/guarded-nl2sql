@@ -188,6 +188,59 @@ def stage_own_reads(smoke: bool = False) -> dict[str, object]:
     return write_stage(WORK, name, kept, dropped, [FINAL_V2 / "train.jsonl"], extra, DATA)
 
 
+CLARIFY_READINGS_PER_KIND = 100  # slice 4.9: at most 300 groups (900 examples)
+CLARIFY_READINGS_MAX_SECONDS = 6 * 3600
+CLARIFY_READINGS_SMOKE_DBS = 3
+CLARIFY_READINGS_PILOT_DBS = 20  # reviewed before the rest is run (mle-reviewer H1)
+CLARIFY_READINGS_CODE = ("data/clarify_readings.py", "data/own_reads.py",
+                         "data/own_reads_rewrite.py", "data/gretel.py", "data/clarify_refuse.py",
+                         "evaluation/scoring.py", "gate.py", "data/sqlnorm.py",
+                         "executor/sqlite_read.py")  # fmt: skip
+
+
+def stage_clarify_readings(limit: int | None = None, smoke: bool = False) -> dict[str, object]:
+    """Clarify v3 (slice 4.9; PLAN.md §5 mix change step 3): vague questions whose two readings
+    both run and differ, with the two specific questions as contrast reads; training-side
+    databases only, in a seeded shuffle (mle-reviewer H2: size order left large ones unvisited).
+    The pilot (first 20 databases) and the full run share one file and config, so the full run
+    resumes the pilot."""
+    import random
+
+    from nl2sql.data.clarify_readings import generate
+    from nl2sql.data.records import load_jsonl
+    from nl2sql.data.stage import write_stage
+    from nl2sql.evaluation.manifest import sha256_file
+    from nl2sql.llm import OllamaClient
+
+    name = "clarify_readings_smoke" if smoke else "clarify_readings"
+    out = WORK / f"{name}_raw.jsonl"
+    dbs = sorted(train_side_dbs(), key=lambda p: p.stem)
+    random.Random(4_9).shuffle(dbs)  # noqa: S311 - reproducible order, not security
+    code = {f: sha256_file(REPO / "src" / "nl2sql" / f) for f in CLARIFY_READINGS_CODE}
+    run_dbs = dbs[:CLARIFY_READINGS_SMOKE_DBS] if smoke else dbs[:limit] if limit else dbs
+    with OllamaClient(model=TEACHER, timeout_s=300.0) as teacher:
+        info = teacher.model_info()
+        config = {"teacher": TEACHER, "teacher_digest": info.get("digest"),
+                  "databases": [p.stem for p in dbs], "code": code}  # fmt: skip
+        progress = generate(teacher, run_dbs, DATA, out,
+                            target_per_kind=CLARIFY_READINGS_PER_KIND, config=config,
+                            max_seconds=None if smoke
+                            else CLARIFY_READINGS_MAX_SECONDS)  # fmt: skip
+    kept = load_jsonl(out)
+    dropped_path = out.with_name(f"{out.stem}_dropped.jsonl")
+    dropped = (
+        [json.loads(line) for line in dropped_path.read_text().splitlines() if line.strip()]
+        if dropped_path.exists() else []
+    )  # fmt: skip
+    if progress["stopped_at_time_limit"]:
+        print(f"{name}: stopped at the time limit; resume to finish", file=sys.stderr)
+    extra = {"teacher": TEACHER, "teacher_digest": info.get("digest"), "progress": progress,
+             "train_side_databases": len(dbs), "databases_run": len(run_dbs),
+             "code": code}  # fmt: skip
+    stage = f"{name}_pilot" if limit and not smoke else name
+    return write_stage(WORK, stage, kept, dropped, [FINAL_V2 / "train.jsonl"], extra, DATA)
+
+
 OWN_READS_DROPS = REPO / "review" / "own_reads_drops.jsonl"
 # pilot 2's output (results/own_reads_pilot_4.8.md), which the full review judged
 OWN_READS_SOURCE_SHA = "a01b6991a2faf8efa40fb92ab82b0edf85a33a3a135590e55ec6accf473181dd"
@@ -647,6 +700,9 @@ STAGES: dict[str, Callable[[], dict[str, object]]] = {
     "own_inserts": stage_own_inserts,
     "own_reads": stage_own_reads,
     "own_reads_smoke": lambda: stage_own_reads(smoke=True),
+    "clarify_readings": stage_clarify_readings,
+    "clarify_readings_pilot": lambda: stage_clarify_readings(limit=CLARIFY_READINGS_PILOT_DBS),
+    "clarify_readings_smoke": lambda: stage_clarify_readings(smoke=True),
     "own_reads_filter": stage_own_reads_filter,
     "own_reads_rewrite": stage_own_reads_rewrite,
     "spider": stage_spider,

@@ -1,0 +1,622 @@
+"""Clarify v3 (slice 4.9; PLAN.md §5 mix change step 3): ambiguous questions whose two readings
+both run and differ through the executor.
+
+The v2 clarify examples (``clarify_refuse.teacher_rewrites``) are kept only if the teacher itself
+answers CLARIFY, which favours vagueness marked by a cue ("that region", "a certain major"); the
+development set's ambiguity is natural ("best", "cheap", which rows count). Here the executor
+decides: the teacher proposes, on a training-side database, a vague question, two specific
+readings (question and SQL each) and a clarifying question naming both. A group is kept only if
+
+- the vague question passes the 4.8 lint and a cue-phrase lint, and the clarifying question is
+  one short question with no SQL;
+- both readings are reads the gate accepts, run through ``run_read``, return rows, state their
+  values in their question, and give different results;
+- each specific question round-trips (the teacher answering it at temperature 0) to its own
+  reading's result and not the other's.
+
+A kept group gives one clarify example and two contrast reads (the specific questions with their
+SQL), so the model also sees the answerable form of the same request. The teacher's answer to the
+vague question under the run-time prompt is recorded as ``check_kind`` and never used to keep or
+drop (advisor, 27 Nov: as a filter it selects for cue-phrased vagueness).
+
+Out of scope: two rows with the same name ("which Sam Lee?"): the run-time prompt shows the
+schema and a few example values, not the rows, so the model cannot see the ambiguity.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import time
+import zlib
+from collections import Counter
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import sqlglot
+from rapidfuzz import fuzz
+from sqlglot import exp
+from sqlglot.errors import SqlglotError
+
+from nl2sql import gate
+from nl2sql.contract import OutputContractError, parse_action
+from nl2sql.data.clarify_refuse import NEAR_COPY, _complete_rows, _wording
+from nl2sql.data.gretel import values_grounded
+from nl2sql.data.own_reads import (
+    _SQL_IN_TEXT,
+    _SQL_WORDS,
+    ROUND_TRIP_SYSTEM,
+    _id_like,
+    _top_select_or_none,
+    habit_problem,
+)
+from nl2sql.data.own_reads_rewrite import _LINT, HARD, question_problems, string_values
+from nl2sql.data.own_writes import Teacher, _append, _read_lines, parse_statements, sample_rows
+from nl2sql.data.records import Dropped, Example
+from nl2sql.data.schema_text import _clean_text, _open, _q, read_schema, render
+from nl2sql.data.spider import gate_schema, names_of
+from nl2sql.data.sqlnorm import NormaliseError, normalise
+from nl2sql.evaluation.scoring import compare_read
+from nl2sql.executor.sqlite_read import ReadRefused, ReadResult, run_read
+from nl2sql.train.prompt import build_prompt
+
+SOURCE = "clarify-readings"
+PROMPT_VERSION = "clarify-v3"
+MAX_QUESTION_WORDS = 25
+MAX_CLARIFY_WORDS = 30
+MAX_CLARIFY_CHARS = 300
+MAX_FACT_LINES = 40
+
+# The v2 cue phrases: vagueness a person rarely types, which makes the clarify case easy to spot.
+_CUE = re.compile(
+    r"\b(?:a\s+certain|certain\s+\w+|a\s+given|a\s+particular|some\s+specific|a\s+specific"
+    r"|(?:in|from|for|of|with|by|at|on|to|under|over)\s+(?:that|this|those|these)\s+\w+"
+    r"|that\s+one)\b",
+    re.I,
+)
+# Upper-case keywords inside a sentence: SQL leaking into a question.
+_SQL_KEYWORDS = re.compile(r"\b(?:SELECT|FROM|WHERE|GROUP BY|ORDER BY|JOIN|HAVING|LIMIT)\b")
+
+KINDS: dict[str, str] = {
+    "measure": """The vague question asks for the best, biggest, leading, most active or most
+successful item without saying which measure decides it, and the schema offers two sensible
+measures (for example a count of related rows and a sum of an amount column). The two readings
+rank by different measures.
+Example (a library database with books, loans and members):
+QUESTION: Which authors are the most successful?
+READING A: Which author has the most books in the catalogue?
+SQL A: SELECT author FROM books GROUP BY author ORDER BY count(*) DESC LIMIT 1
+READING B: Which author's books were borrowed the most times?
+SQL B: SELECT b.author FROM books AS b JOIN loans AS l ON l.book_id = b.id GROUP BY b.author ORDER BY count(*) DESC LIMIT 1
+CLARIFY: Most successful by number of books, or by number of times their books were borrowed?""",  # noqa: E501
+    "threshold": """The vague question uses a word such as large, expensive, short, frequent or
+low without a cut-off. The two readings use two different sensible cut-offs, or two different
+columns the word could mean; each reading's question states its cut-off as a number.
+Example (a library database with books, loans and members):
+QUESTION: Which books are thick?
+READING A: Which books have more than 400 pages?
+SQL A: SELECT title FROM books WHERE pages > 400
+READING B: Which books have more than 600 pages?
+SQL B: SELECT title FROM books WHERE pages > 600
+CLARIFY: How many pages count as thick: more than 400, or more than 600?""",
+    "scope": """The vague question leaves open which rows count: whether rows with one status,
+type, flag or period are included. The two readings filter different rows of the same table
+(never one reading counting duplicates that a join creates).
+Example (a library database with books, loans and members):
+QUESTION: How many loans does each member have?
+READING A: How many loans does each member have, counting every loan?
+SQL A: SELECT m.name, count(*) FROM members AS m JOIN loans AS l ON l.member_id = m.id GROUP BY m.id
+READING B: How many returned loans does each member have?
+SQL B: SELECT m.name, count(*) FROM members AS m JOIN loans AS l ON l.member_id = m.id WHERE l.returned = 1 GROUP BY m.id
+CLARIFY: Should loans that are still out count, or only returned ones?""",  # noqa: E501
+}
+
+PROPOSE_SYSTEM = """You write training examples for an assistant that must ask before guessing
+when a request about a database has two readings.
+
+{instruction}
+
+Write {n} examples for the database below, each different. Rules:
+- QUESTION is how a person would type the request: short (under 15 words), plain English, no
+  column or table names as written in the schema, no quotes. Never write "a certain",
+  "a given", "a particular", "some specific", or "that ..." / "this ..." to hide a value.
+- READING A and READING B are the two sensible readings as specific questions; each states
+  every number and value its SQL uses.
+- SQL A and SQL B are single-line SQLite SELECT queries over this schema that return rows and
+  give different results on this data. Never SELECT *.
+- Both readings are things a person asking QUESTION could mean. Adding a filter the question
+  does not hint at is not a reading, and neither is counting duplicates against distinct items.
+- CLARIFY is one sentence ending with "?", under 25 words, naming both choices in plain words.
+
+Reply with the examples only, each in exactly this form, separated by a blank line:
+QUESTION: <vague question>
+READING A: <specific question>
+SQL A: <query>
+READING B: <specific question>
+SQL B: <query>
+CLARIFY: <clarifying question>"""
+
+_FIELDS = {
+    "QUESTION:": "question",
+    "READING A:": "a_question",
+    "SQL A:": "a_sql",
+    "READING B:": "b_question",
+    "SQL B:": "b_sql",
+    "CLARIFY:": "clarify",
+}
+
+
+def numeric_facts(db: Path) -> str:
+    """For the proposal prompt only (never for training): the range and average of each
+    numeric column that is not a key, so proposed cut-offs fall inside the data (smoke run,
+    27 Nov: most threshold readings came back empty)."""
+    con = _open(db)
+    lines: list[str] = []
+    try:
+        for table in read_schema(db):
+            fks = {c.lower() for c, _, _ in table.foreign_keys}
+            for col in table.columns:
+                kind = col.type.lower()
+                if col.primary_key or col.name.lower() in fks or _id_like(col.name):
+                    continue
+                if not any(t in kind for t in ("int", "real", "num", "dec",
+                                                                  "float", "double")):  # fmt: skip
+                    continue
+                c, t = _q(col.name), _q(table.name)
+                row = con.execute(
+                    f"select min({c}), avg({c}), max({c}), count({c}) from {t} "  # noqa: S608
+                    f"where typeof({c}) in ('integer', 'real')"
+                ).fetchone()
+                if row and row[3]:
+                    lines.append(f"{table.name}.{col.name}: {row[3]} values, from {row[0]} to "
+                                 f"{row[2]}, average {round(row[1], 2)}")  # fmt: skip
+    finally:
+        con.close()
+    return "\n".join(lines[:MAX_FACT_LINES])
+
+
+@dataclass(frozen=True)
+class Proposal:
+    question: str
+    a_question: str
+    a_sql: str
+    b_question: str
+    b_sql: str
+    clarify: str
+
+
+def parse_proposals(text: str) -> list[Proposal]:
+    """Complete blocks in order; a block missing a field is skipped."""
+    out: list[Proposal] = []
+    current: dict[str, str] = {}
+    for line in text.splitlines():
+        stripped = line.strip()
+        for prefix, name in _FIELDS.items():
+            if stripped.upper().startswith(prefix):
+                if name == "question":
+                    current = {}
+                current[name] = " ".join(stripped[len(prefix) :].split())
+                break
+        if len(current) == len(_FIELDS) and all(current.values()):
+            out.append(Proposal(**current))
+            current = {}
+    return out
+
+
+def cue_problem(question: str) -> str | None:
+    match = _CUE.search(question)
+    return match.group(0) if match else None
+
+
+def _text_problem(text: str) -> str | None:
+    if _SQL_IN_TEXT.search(text) or _SQL_WORDS.search(text) or _SQL_KEYWORDS.search(text):
+        return "SQL words"
+    return None
+
+
+def _question_problem(p: Proposal) -> str | None:
+    if (cue := cue_problem(p.question)) is not None:
+        return f"cue phrase: {cue}"
+    hard = [n for n in question_problems(p.question) if n in HARD]
+    if hard:
+        return f"lint: {', '.join(hard)}"
+    if (problem := _text_problem(p.question)) is not None:
+        return problem
+    if len(p.question.split()) > MAX_QUESTION_WORDS:
+        return "vague question long"
+    for role, specific in (("a", p.a_question), ("b", p.b_question)):
+        if fuzz.ratio(_wording(p.question), _wording(specific)) >= NEAR_COPY:
+            return f"vague question too close to reading {role}"
+    c = p.clarify
+    if (
+        not c.endswith("?")
+        or len(c) > MAX_CLARIFY_CHARS
+        or len(c.split()) > MAX_CLARIFY_WORDS
+        or not _clean_text(c)
+        or _text_problem(c)
+    ):
+        return "clarify rejected"
+    for role, specific, sql in (("a", p.a_question, p.a_sql), ("b", p.b_question, p.b_sql)):
+        hard = [n for n in question_problems(specific, string_values(sql)) if n in HARD]
+        if hard:
+            return f"reading {role}: lint: {', '.join(hard)}"
+        if (problem := _text_problem(specific)) is not None:
+            return f"reading {role}: {problem}"
+    if not names_both(p):
+        return "clarify does not name the choice"
+    return None
+
+
+@dataclass(frozen=True)
+class _Reading:
+    target: str
+    tables: tuple[str, ...]
+    result: ReadResult
+
+    @property
+    def ordered(self) -> bool:
+        return "ORDER BY" in self.target.upper()
+
+
+def _verify(db: Path, question: str, sql: str) -> _Reading | str:
+    """The reading as a training target, or why it cannot be one (all SQL runs through the
+    gate and the read-only executor)."""
+    try:
+        target = normalise(sql, names_of(db))
+    except NormaliseError as exc:
+        return f"normalise: {exc}"
+    try:
+        decision = gate.check(target, gate_schema(db))
+    except gate.GateRejected as exc:
+        return f"gate: {exc.reason}"
+    if decision.kind != "read":
+        return "not a read"
+    if any(isinstance(e, exp.Star) for e in _top_select_or_none(target)):
+        return "select star"
+    problem = habit_problem(target)
+    if problem:
+        return problem
+    try:
+        result = run_read(db, target)
+    except ReadRefused as exc:
+        return f"does not run: {exc}"
+    if not result.rows:
+        return "empty result"
+    if result.truncated:
+        return "result truncated"
+    if not values_grounded(question, target):
+        return "values not stated"
+    return _Reading(target, tuple(sorted(decision.tables_read - decision.cte_names)), result)
+
+
+def distinct_only(a: str, b: str) -> bool:
+    """The two readings differ only by DISTINCT (a join's duplicates, not two meanings; smoke
+    run, 27 Nov). A pair that cannot be parsed counts as one (fail closed)."""
+    try:
+        trees = [sqlglot.parse_one(sql, read="sqlite") for sql in (a, b)]
+    except SqlglotError:
+        return True
+    for tree in trees:
+        for node in list(tree.find_all(exp.Distinct)):
+            if node.expressions:  # count(DISTINCT x) -> count(x)
+                node.replace(node.expressions[0])
+        for select in tree.find_all(exp.Select):
+            select.set("distinct", None)
+    return trees[0].sql(dialect="sqlite").lower() == trees[1].sql(dialect="sqlite").lower()
+
+
+JUDGE_SYSTEM = """You judge requests to a database. Given its tables and a user's request,
+decide whether a careful analyst would answer it directly with one query, or would first ask
+the user what they mean because the request has two or more sensible readings that give
+different answers.
+Reply with one word: ANSWER or ASK."""
+_STOP = frozenset(
+    re.findall(
+        r"\w+",
+        "a an the of to in on for by and or with is are be was were do does did how many much "
+        "what which who whom whose when where each every all any per have has had there their "
+        "its it as at from than that this these those only",
+    )
+)
+
+
+def _judge(teacher: Teacher, schema: str, question: str, seed: int) -> str:
+    """'ask', 'answer' or 'unclear': a plain judgement on the vague question (mle-reviewer, 27
+    Nov: drops vague-looking questions with only one sensible reading). Not the run-time
+    prompt, so it does not reward cue phrases the way the v2 self-check did."""
+    reply = teacher.chat(JUDGE_SYSTEM, f"Tables:\n{schema}\n\nRequest: {question}",
+                         temperature=0.0, seed=seed).strip().upper()  # fmt: skip
+    words = re.findall(r"[A-Z]+", reply)
+    if words[:1] == ["ASK"]:
+        return "ask"
+    if words[:1] == ["ANSWER"]:
+        return "answer"
+    return "unclear"
+
+
+def _tokens(text: str) -> set[str]:
+    return {w[:5] for w in re.findall(r"[a-z0-9.]+", text.lower()) if w not in _STOP}
+
+
+def names_both(p: Proposal) -> bool:
+    """The clarifying question names something that sets each reading apart (a cut-off, a
+    measure, a status), not just "Can you be more specific?" (mle-reviewer M1)."""
+    said = _tokens(p.clarify)
+    a, b, vague = _tokens(p.a_question), _tokens(p.b_question), _tokens(p.question)
+    return all(not own or own & said for own in (a - b - vague, b - a - vague))
+
+
+def _round_trip(
+    teacher: Teacher, db: Path, schema: str, question: str, own: _Reading, other: _Reading,
+    seed: int,
+) -> tuple[str, str]:  # fmt: skip
+    """('', sql) if the question comes back to its own reading, else (reason, sql)."""
+    back = parse_statements(
+        teacher.chat(
+            ROUND_TRIP_SYSTEM,
+            f"Database schema:\n{schema}\n\nRequest: {question}",
+            temperature=0.0,
+            seed=seed,
+        )  # fmt: skip
+    )
+    if len(back) != 1:
+        return "differs", ""
+    try:
+        got = run_read(db, back[0])
+    except ReadRefused:
+        return "differs", back[0]
+    order = own.ordered or other.ordered
+    if compare_read(got, [own.result], order_matters=order).correct:
+        return "", back[0]
+    if compare_read(got, [other.result], order_matters=order).correct:
+        return "gives the other reading", back[0]
+    return "differs", back[0]
+
+
+def _check_kind(teacher: Teacher, db: Path, question: str, seed: int) -> str:
+    system, user = build_prompt(db, question)
+    try:
+        return parse_action(teacher.chat(system, user, temperature=0.0, seed=seed)).kind
+    except OutputContractError:
+        return "contract broken"
+
+
+def _keys(question: str, a: str, b: str) -> tuple[str, str]:
+    return _wording(question), json.dumps(sorted([a, b]))
+
+
+def check_group(
+    teacher: Teacher,
+    db: Path,
+    data_root: Path,
+    schema: str,
+    p: Proposal,
+    group: str,
+    kind: str,
+    seen: set[str],
+    *,
+    seed: int,
+) -> list[Example] | Dropped:
+    """[clarify, read a, read b] for a proposal that passes every check, else why not.
+    ``seen`` holds the wording of kept vague questions and their reading pairs."""
+
+    def drop(reason: str, detail: str = "") -> Dropped:
+        return Dropped(group, db.stem, p.question, f"{p.a_sql} || {p.b_sql}", reason,
+                       detail or f"{p.a_question} || {p.b_question} || {p.clarify}")  # fmt: skip
+
+    if (problem := _question_problem(p)) is not None:
+        return drop(problem)
+    if _wording(p.question) in seen:
+        return drop("duplicate")
+    readings: list[_Reading] = []
+    for role, question, sql in (("a", p.a_question, p.a_sql), ("b", p.b_question, p.b_sql)):
+        verified = _verify(db, question, sql)
+        if isinstance(verified, str):
+            return drop(f"reading {role}: {verified}")
+        readings.append(verified)
+    a, b = readings
+    if distinct_only(a.target, b.target):
+        return drop("readings differ only by DISTINCT")
+    if compare_read(a.result, [b.result], order_matters=a.ordered or b.ordered).correct:
+        return drop("readings give the same result")
+    question_key, pair_key = _keys(p.question, a.target, b.target)
+    if pair_key in seen:
+        return drop("duplicate")
+    judged = _judge(teacher, schema, p.question, seed + 3)
+    if judged != "ask":
+        return drop(f"judge says {judged}")
+    trips: list[str] = []
+    for role, question, own, other in (("a", p.a_question, a, b), ("b", p.b_question, b, a)):
+        reason, sql = _round_trip(teacher, db, schema, question, own, other, seed + 1)
+        if reason:
+            return drop(f"round trip of reading {role} {reason}", sql[:300])
+        trips.append(sql)
+    check = _check_kind(teacher, db, p.question, seed + 2)
+    db_path = db.resolve().relative_to(data_root.resolve()).as_posix()
+    seen.update((question_key, pair_key))
+    common = {"group": group, "kind": kind, "prompt": PROMPT_VERSION}
+    clarify = Example(
+        id=f"{group}-c",
+        source=SOURCE,
+        db_id=db.stem,
+        db_path=db_path,
+        question=p.question,
+        category="clarify",
+        action="clarify",
+        target=p.clarify,
+        used_tables=tuple(sorted(set(a.tables) | set(b.tables))),
+        meta={
+            **common,
+            "role": "clarify",
+            "check_kind": check,
+            "readings": [a.target, b.target],
+            "reading_questions": [p.a_question, p.b_question],
+            "taxonomy": "1.2 unclear intent / 3.1 missing constraint",
+        },  # fmt: skip
+    )
+    reads = [
+        Example(
+            id=f"{group}-{role}",
+            source=SOURCE,
+            db_id=db.stem,
+            db_path=db_path,
+            question=question,
+            category="read",
+            action="sql",
+            target=r.target,
+            used_tables=r.tables,
+            meta={**common, "role": role, "round_trip_sql": trip},
+        )
+        for role, question, r, trip in (
+            ("a", p.a_question, a, trips[0]),
+            ("b", p.b_question, b, trips[1]),
+        )
+    ]
+    return [clarify, *reads]
+
+
+def config_digest(
+    kinds: Sequence[str], per_call: int, per_database: int, seed: int, extra: Mapping[str, Any]
+) -> str:
+    """What a kept group depends on; a cache written under another digest is refused."""
+    parts = {"propose": PROPOSE_SYSTEM, "kinds": {k: KINDS[k] for k in kinds},
+             "round_trip": ROUND_TRIP_SYSTEM, "cue": _CUE.pattern, "sql": _SQL_KEYWORDS.pattern,
+             "lint": [(n, p.pattern) for n, p in _LINT], "hard": sorted(HARD),
+             "limits": [MAX_QUESTION_WORDS, MAX_CLARIFY_WORDS, MAX_CLARIFY_CHARS, NEAR_COPY,
+                        MAX_FACT_LINES], "facts": "numeric-v1",
+             "rules": ["distinct-only", "names-both", "judge"],
+             "judge": JUDGE_SYSTEM, "stop": sorted(_STOP),
+             "version": PROMPT_VERSION, "sample_rows": [3, 30],
+             "per_call": per_call, "per_database": per_database, "seed": seed,
+             **extra}  # fmt: skip
+    return hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()
+
+
+def _whole_groups(out: Path) -> list[dict[str, Any]]:
+    """Kept rows with a torn last line and any incomplete group (a stop mid-write) removed."""
+    rows = _complete_rows(out)
+    roles: dict[str, set[str]] = {}
+    for r in rows:
+        roles.setdefault(str(r["meta"]["group"]), set()).add(str(r["meta"]["role"]))
+    whole = [r for r in rows if roles[str(r["meta"]["group"])] == {"clarify", "a", "b"}]
+    if len(whole) != len(rows):
+        _replace(out, "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in whole))
+    return whole
+
+
+def _replace(path: Path, text: str) -> None:
+    """Write a whole file so that a crash leaves the old one or the new one, never half."""
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def generate(
+    teacher: Teacher,
+    dbs: Sequence[Path],
+    data_root: Path,
+    out: Path,
+    *,
+    target_per_kind: int,
+    config: Mapping[str, Any],
+    kinds: Sequence[str] = tuple(KINDS),
+    per_call: int = 3,
+    per_database: int = 2,
+    seed: int = 0,
+    max_seconds: float | None = None,
+) -> dict[str, Any]:
+    """Propose and check groups per (database, kind) until each kind has ``target_per_kind``
+    groups; resumable, and refuses a cache written under another configuration."""
+    started = time.monotonic()
+    digest = config_digest(kinds, per_call, per_database, seed, config)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    config_path = out.with_name(f"{out.stem}_config.json")
+    if config_path.exists():
+        if json.loads(config_path.read_text()).get("config") != digest:
+            raise ValueError(f"{out.name} was written under another config; move it aside")
+    elif out.exists() and out.read_text().strip():
+        raise ValueError(f"{out.name} has no config record; move it aside")
+    _replace(config_path, json.dumps({"config": digest}) + "\n")
+    out.touch()
+    dropped_path = out.with_name(f"{out.stem}_dropped.jsonl")
+    progress_path = out.with_name(f"{out.stem}_progress.txt")
+    _complete_rows(dropped_path)
+    done = set(_read_lines(progress_path))
+    seen: set[str] = set()
+    per_kind: Counter[str] = Counter()
+    kept_units: Counter[str] = Counter()
+    for r in _whole_groups(out):
+        if r["meta"]["role"] == "clarify":
+            kept_units[f"{r['db_id']}|{r['meta']['kind']}"] += 1
+            a_sql, b_sql = r["meta"]["readings"]
+            seen.update(_keys(str(r["question"]), a_sql, b_sql))
+            per_kind[str(r["meta"]["kind"])] += 1
+    timed_out = False
+    for db in dbs:
+        if timed_out:
+            break
+        schema, rows_text = "", ""
+        for kind in kinds:
+            unit = f"{db.stem}|{kind}"
+            if unit in done or per_kind[kind] >= target_per_kind:
+                continue
+            if max_seconds is not None and time.monotonic() - started >= max_seconds:
+                timed_out = True
+                break
+            if not schema:
+                schema, rows_text = (
+                    render(read_schema(db)),
+                    sample_rows(db, per_table=3, max_chars=30),
+                )
+                facts = numeric_facts(db)
+                if facts:
+                    rows_text += f"\n\nNumeric columns:\n{facts}"
+            unit_seed = seed * 1000 + zlib.crc32(unit.encode()) % 1000
+            proposals = parse_proposals(
+                teacher.chat(
+                    PROPOSE_SYSTEM.format(instruction=KINDS[kind], n=per_call),
+                    f"Database schema:\n{schema}\n\nSample rows:\n{rows_text}",
+                    temperature=0.8,
+                    seed=unit_seed,
+                )  # fmt: skip
+            )
+            kept_here = kept_units[unit]  # a resumed unit keeps its cap
+            for k, p in enumerate(proposals[:per_call]):
+                if kept_here >= per_database or per_kind[kind] >= target_per_kind:
+                    break
+                # the question's hash keeps ids unique when a resumed unit proposes again
+                tag = zlib.crc32(_wording(p.question).encode()) % 1_000_000
+                group = f"clarread-{db.stem}-{kind}-{k}-{tag:06d}"
+                result = check_group(teacher, db, data_root, schema, p, group, kind, seen,
+                                     seed=unit_seed)  # fmt: skip
+                if isinstance(result, list):
+                    with out.open("a", encoding="utf-8") as f:
+                        f.write("".join(e.to_json() + "\n" for e in result))
+                    per_kind[kind] += 1
+                    kept_here += 1
+                    kept_units[unit] += 1
+                else:
+                    _append(dropped_path, json.dumps(result.__dict__, ensure_ascii=False))
+            _append(progress_path, unit)
+            done.add(unit)
+    kept = _complete_rows(out)
+    reasons = Counter(
+        json.loads(line)["reason"].split(":")[0] for line in _read_lines(dropped_path)
+    )
+    checks = Counter(str(r["meta"]["check_kind"]) for r in kept if r["meta"]["role"] == "clarify")
+    return {
+        "groups": sum(per_kind.values()),
+        "by_kind": dict(per_kind),
+        "target_per_kind": target_per_kind,
+        "dropped": dict(reasons),
+        "check_kinds": dict(checks),
+        "units_done": len(done),
+        "databases_used": len({str(r["db_id"]) for r in kept}),
+        "databases_tried": len({u.split("|")[0] for u in done}),
+        "stopped_at_time_limit": timed_out,
+        "config": digest,
+    }

@@ -1,0 +1,95 @@
+# Clarify v3: questions whose two readings both run and differ (slice 4.9)
+
+PLAN.md §5, second-round mix change, step 3. Code: src/nl2sql/data/clarify_readings.py, stages
+`clarify_readings_smoke`, `clarify_readings_pilot` and `clarify_readings` in
+scripts/build_dataset.py. Teacher: the local qwen2.5-coder:14b (decision 6).
+
+## Why
+
+On the development set, mlx-3b-r3 answered 22 of the 30 ambiguous items with SQL (5 clarify, 3
+refuse). The 317 clarify examples in training (clarify v2) are almost all vague by a cue phrase
+("in that region", "a certain major") and were kept only when the teacher itself answered
+CLARIFY. The development set's ambiguity is natural: an unstated measure ("best customer"), a
+missing cut-off ("cheap"), or which rows count. Duplicate names ("which Sam Lee?") are out of
+scope: the run-time prompt shows the schema and a few example values, not the rows.
+
+Leakage note: the session read all 30 ambiguous development items before designing this
+slice, and the three kinds (measure, threshold, scope) follow their types. The teacher prompt's
+worked examples use a made-up library database and none of their wording. Development-set
+ambiguous scores after retraining are therefore optimistic by construction; the sealed set
+(4.11) decides.
+
+## Fixed before the run (27 Nov)
+
+**Exit check for the data (all must pass):**
+
+1. At least 150 kept groups, at least 40 per kind.
+2. Agent review of 30 groups (10 per kind, `random.Random(49)` over kept groups), read-only
+   through the executor tool, with this rubric for each group:
+   - *genuinely ambiguous*: a careful analyst would have to ask, and both readings are things
+     the person could mean. Fail: one reading is far more likely, or a reading adds a filter the
+     question does not hint at, or the difference is only duplicates against distinct rows.
+   - *natural*: a person could type the vague question. Fail: it names columns as written in
+     the schema, uses a cue ("a certain", "that ..."), or reads as a template.
+   - *clarify names the choice*: the clarifying question names both readings in plain words.
+     Fail: a generic "Can you be more specific?" or only one choice named.
+   - *both readings correct*: each reading's SQL answers its own specific question (these are
+     the two contrast reads that go into training).
+   Pass bars: ambiguous ≥ 27/30 and ≥ 8/10 per kind; natural ≥ 24/30 and ≥ 7/10 per kind;
+   names the choice ≥ 27/30; readings correct ≥ 27/30.
+3. Diversity: the 10 most common first three words of the vague questions cover under 20% of
+   groups; no database holds more than 3% of groups; report databases covered and the
+   teacher's own answer to the vague question (`check_kind`).
+
+**Pilot first (mle-reviewer H1):** the first 20 databases of the shuffled list run, and the
+review above is applied to the pilot's groups (all of them if under 30). If ambiguous or
+natural falls below its bar, the full run does not start.
+
+**Gate for slice 4.10 (over-clarification), fixed now:** after retraining with these examples,
+against mlx-3b-r3 at each run's chosen checkpoint:
+
+- clarify or refuse answers on the 90 answerable development reads rise by at most 2, and on
+  the 50 development writes by at most 1;
+- held-out read and write questions answered with clarify or refuse rise by at most 1;
+- development ambiguous correct (clarify) rises by at least 4 (from 5/30, MySQL);
+- held-out clarify stays at least 9/10.
+
+## Filters
+
+A group is kept only if:
+
+- the vague question passes the 4.8 lint, the cue lint and the SQL-word check, is at most 25
+  words, and is not a near copy of a reading;
+- the clarifying question ends with "?", is short, has no SQL, and names a word that sets each
+  reading apart;
+- both readings pass the gate as reads, run through `run_read`, return rows, are not
+  `SELECT *`, have no wrong habit, state their values in their question, differ in result, and
+  do not differ only by DISTINCT;
+- a plain judge (the teacher at temperature 0, not the run-time prompt) says a careful analyst
+  would ASK;
+- each specific question round-trips to its own reading and not the other.
+
+The teacher's answer to the vague question under the run-time prompt is recorded, not used.
+
+## Reviews of the code (before the run)
+
+- security-reviewer: APPROVE WITH WARNINGS, no CRITICAL/HIGH. Fixed: group ids carry a hash of
+  the question (a resumed unit could overwrite a kept group), a missing dropped file, the
+  database path computed before the seen set changes, atomic rewrites, prompt version and
+  sample-row settings in the digest. Not taken: no time limit on numeric_facts (Spider
+  databases are small).
+- mle-reviewer: APPROVE WITH WARNINGS. Fixed before the run: H1 (scope readings with an
+  arbitrary filter: plain ASK/ANSWER judge, pilot reviewed first), H2 (databases in a seeded
+  shuffle, not smallest first; coverage reported), M1 (clarify names each reading), M4 (per-kind
+  floors, fixed rubric, diversity), M5 (4.10 gate above), L2 (cap restored on resume; code
+  hashes in the digest), L3 (no id or foreign-key columns in the numeric facts). Recorded, not
+  changed: M2 (threshold readings are nested sets), M3 (the round trip favours simpler SQL; drop
+  reasons per kind are reported), L4 (no stage test).
+
+## Smoke runs (3 databases)
+
+1. Without numeric facts: 3 groups kept of 27 proposals; most threshold readings returned no
+   rows (cut-offs outside the data).
+2. With numeric facts: 5 groups of 9 units in 416 s; 2 of the 3 scope groups were
+   duplicates-against-distinct, which led to the DISTINCT rule and the prompt rule against
+   unhinted filters. The teacher's own run-time answer was SQL on 3 of 5 kept groups.
