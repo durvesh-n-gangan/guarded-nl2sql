@@ -93,3 +93,36 @@ The teacher's answer to the vague question under the run-time prompt is recorded
 2. With numeric facts: 5 groups of 9 units in 416 s; 2 of the 3 scope groups were
    duplicates-against-distinct, which led to the DISTINCT rule and the prompt rule against
    unhinted filters. The teacher's own run-time answer was SQL on 3 of 5 kept groups.
+
+## Pilot (20 shuffled databases, 27 Nov 11:33-12:18, commit c242f7a): FAILED
+
+Kept 14 groups (threshold 12, measure 2, scope 0) from 60 units and 177 proposals; 10 of the 20
+databases gave at least one. At this yield the full run projects to about 90 groups, below
+150 and far below 40 per kind for measure and scope.
+
+Drops by kind (proposals): scope: judge said ANSWER 16, clarify does not name the choice 14,
+readings gave the same result 10, a reading failed 15. Almost every scope proposal was "all
+rows" against a filter the question never hints at ("excluding those under 30", "only female
+artists"); the judge rejected them as intended. Spider schemas rarely have a status or type
+column that makes "which rows count" a real question. measure: clarify does not name the
+choice 13, same result 11, a reading failed 14, judge 7. threshold: a reading failed 21 (mostly
+empty), judge 14, same result 6.
+
+The teacher's run-time answer on kept vague questions: CLARIFY 8, SQL 6.
+
+Agent review of all 14 (sonnet, read-only through the executor), passes:
+
+| criterion | overall | threshold (12) | measure (2) | bar |
+|---|---|---|---|---|
+| genuinely ambiguous | 9/14 | 8/12 | 1/2 | 27/30, 8/10 per kind |
+| natural | 11/14 | 9/12 | 2/2 | 24/30, 7/10 per kind |
+| clarify names the choice | 14/14 | 12/12 | 2/2 | 27/30 |
+| readings correct | 13/14 | 12/12 | 1/2 | 27/30 |
+
+Failures: cut-offs too close or odd (157 vs 160 where the data holds 160, 160, 161; "less than
+2" vs "less than 1"; snatch 135 vs 140), a column forced onto a meaning ("recent series" on an
+episode rank, one reading matching every row), column names in the question ("high launch
+year", "share in percent"), and a measure group with neither reading natural and a tie under
+LIMIT 1. Clean groups: 7 of 14 pass all four.
+
+Per the plan fixed before the run, the full run does not start. Nothing goes to training.
