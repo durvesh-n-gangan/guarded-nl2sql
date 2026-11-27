@@ -166,3 +166,18 @@ Reviews of the rework (e344d81), applied before the re-pilot:
   (Spider databases are small); multi-table "matches every row" is not checked.
 - Count bar for measure kept at 30 (the user's agreed bar); if the re-pilot projects below it
   with quality bars met, that goes to the user.
+
+## Re-pilot (clarify-v3.1, same 20 databases, 27 Nov 12:25-13:21, commit ea6df91): FAILED
+
+Kept 4 groups (threshold 3, measure 1) from 3 of the 20 databases, 60 units and about 240
+proposals; projects to about 26 groups over 132 databases, against the bar of 100. Not reviewed:
+the count alone fails, and 4 groups cannot support the quality bars.
+
+Drops (proposals): clarify does not name the choice 44, readings give the same result 36,
+column name in the question 25, judge said ANSWER 21, a reading empty 20, a threshold reading
+with too few rows 18, a top-1 tie 14, values not stated 12, near copy of a reading 15, other 33.
+
+Reading: the rules added after pilot 1 remove the bad groups pilot 1's review found, but the
+local 14B teacher rarely proposes a group that passes all of them on Spider's small databases.
+Each rule removes a real defect, so loosening them brings the defects back. Nothing goes to
+training.
