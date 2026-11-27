@@ -233,3 +233,35 @@ the recorded candidate, status validated, empty gold dropped, values from the qu
 the identifier lint, rejected soft rewrites kept on record. Not taken: lint misses milder column
 wording ("student ID", "show its id, name") and other cue variants; the same teacher writes and
 round-trips the rewrite (acceptance per pattern reported above).
+
+## Round 3: training on the rewritten own reads (user, 27 Nov: "Train on the 89")
+
+The user chose to train despite the failed exit check above. Its misses stay on record: natural
+11/30, ratio 17 < 30. data/final_v3 (commit bae18bc): 6,974 train = round 2's 6,890 plus 84 own
+reads (anti_join 28, left_join_count 41, ratio 15). Of the 89, the 2 wrong golds the seed-3 review
+found were dropped (review/own_reads_exit_drops.jsonl), and dedupe removed 3 near-duplicate
+anti-joins. Leak check found 0. Validation and held-out are byte-identical to round 2.
+mlx-3b-r3 was trained on the Mac (log runs/mlx-3b-r3-20261127.log): 1,744 iterations, exit 0,
+final validation loss 0.104 (round 2: 0.102).
+
+All scoring went through the executor, with one greedy answer per item, at each run's chosen
+checkpoint (r2 step 431, r3 step 436).
+
+| | held-out reads+writes /80 | Spider dev EX | development set reads+writes /140, MySQL | same, SQLite |
+|---|---|---|---|---|
+| mlx-3b-r2 | 73 (read 33, write 40) | 782/1034 = 75.6% | 95 (read 50, write 45) | 90 |
+| mlx-3b-r3 | 76 (read 37, write 39) | 791/1034 = 76.5% | 101 (read 58, write 43) | 96 |
+
+Paired r2 → r3 on the development set, MySQL (results/own_set_4.6.md): reads +10/−2 (sign test
+p=0.039), writes +1/−3 (p=0.625), ambiguous +1/−2, unanswerable +2/−0. Wrong reads that ran
+fell from 28 to 18.
+
+Targeted check (scripts/targeted_reads.py, results/targeted_reads_4.8.md): of the 16
+development reads whose gold needs one of the three patterns, r2 got 5 right and r3 got 8 on both
+engines. The 3 gains are all left_join_count (clinic-r-023, maker-r-017, shop-r-017), with no
+losses (p=0.250). Anti-join and ratio did not change (4/8 and 1/3).
+
+Reading: round 3 is better on reads on every set we have. The development-set read gain clears
+p<0.05 but is optimistic (PLAN.md §5: the session saw these items during data design). The
+targeted change is in the expected direction but too small to stand alone. Writes moved down by
+1 to 2 items on each set, which is within noise. The sealed set (4.11) decides.
