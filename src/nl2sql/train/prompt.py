@@ -48,7 +48,13 @@ def build_prompt(
 def _prompt(
     tables: Sequence[Table], question: str, values: bool, foreign_keys: bool, hints: str | None
 ) -> tuple[str, str]:
-    schema = render(tables, values=values, foreign_keys=foreign_keys)
+    return prompt_from_schema(
+        render(tables, values=values, foreign_keys=foreign_keys), question, hints
+    )
+
+
+def prompt_from_schema(schema: str, question: str, hints: str | None = None) -> tuple[str, str]:
+    """System and user text around an already rendered schema (phase 5 context builder)."""
     user = f"Database schema:\n{schema}\n\n"
     if hints:
         user += f"Hints: {hints}\n\n"

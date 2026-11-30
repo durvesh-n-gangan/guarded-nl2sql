@@ -17,13 +17,21 @@ import re
 from collections.abc import Sequence
 from pathlib import Path
 
+from nl2sql.data.context import build_context, config_named
+from nl2sql.data.schema_text import read_schema
 from nl2sql.executor.sqlite_read import ReadRefused, run_read
 from nl2sql.train.heldout import HeldoutItem
-from nl2sql.train.prompt import build_prompt
+from nl2sql.train.prompt import prompt_from_schema
 
 
-def load_spider_dev(dev_json: Path, root: Path, database_rel: str) -> list[HeldoutItem]:
-    """``database_rel`` is the Spider ``database`` folder relative to ``root``."""
+def load_spider_dev(
+    dev_json: Path, root: Path, database_rel: str, *, context: str = "full"
+) -> list[HeldoutItem]:
+    """``database_rel`` is the Spider ``database`` folder relative to ``root``. ``context``
+    names a configuration in ``nl2sql.data.context.CONFIGS`` (phase 5 ablations); ``full`` is
+    the deployed prompt-v2."""
+    config = config_named(context)
+    schemas: dict[str, str] = {}
     items = []
     for n, row in enumerate(json.loads(dev_json.read_text(encoding="utf-8"))):
         db_id = row["db_id"]
@@ -32,7 +40,9 @@ def load_spider_dev(dev_json: Path, root: Path, database_rel: str) -> list[Heldo
         rel = f"{database_rel}/{db_id}/{db_id}.sqlite"
         if not (root / rel).resolve().is_relative_to((root / database_rel).resolve()):
             raise ValueError(f"entry {n}: db_id {db_id!r} leads out of the database folder")
-        system, user = build_prompt(root / rel, row["question"])
+        if rel not in schemas:
+            schemas[rel] = build_context(read_schema(root / rel), config)
+        system, user = prompt_from_schema(schemas[rel], row["question"])
         items.append(HeldoutItem(
             id=f"spider-dev-{n}", db_path=rel, category="read", write_kind=None, action="sql",
             messages=({"role": "system", "content": system}, {"role": "user", "content": user}),

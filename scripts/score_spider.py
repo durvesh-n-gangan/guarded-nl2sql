@@ -3,11 +3,14 @@
 
     uv run python scripts/score_spider.py --run base-3b            # one model, all 1,034
     uv run python scripts/score_spider.py --run mlx-3b --limit 20  # smoke test
+    uv run python scripts/score_spider.py --run kaggle-7b-r3 --context schema  # phase 5 ablation
     scripts/score_spider.sh runs/spider-<stamp>.log                # all, memory-guarded
 
 Generation, model loading and adapter conversion are shared with scripts/score_heldout.py, so
 the two scores differ only in the questions. Every query runs through the executor. Records:
-runs/spider_dev/<run>/step-<N>.json (summary + inputs) and .jsonl (every answer).
+runs/spider_dev/<run>/step-<N>.json (summary + inputs) and .jsonl (every answer); a context
+other than ``full`` (src/nl2sql/data/context.py) writes to runs/spider_dev/<run>/context-<name>/.
+``full`` is the deployed prompt-v2, so the phase 4 records are the ``full`` rows.
 """
 
 from __future__ import annotations
@@ -31,6 +34,7 @@ from score_heldout import (
     sha256,
 )
 
+from nl2sql.data.context import CONFIGS, config_named
 from nl2sql.evaluation.manifest import git_state
 from nl2sql.train.heldout import HeldoutItem, score_answer
 from nl2sql.train.prompt import PROMPT_VERSION, SYSTEM_PROMPT
@@ -42,7 +46,7 @@ OUT = REPO / "runs" / "spider_dev"
 TUNED = ("kaggle-7b", "mlx-3b", "mlx-1.5b-lr1e-04", "kaggle-1.5b", "mlx-3b-r2",
          "mlx-3b-r3", "mlx-1.5b-r3-lr1e-04", "kaggle-7b-r3")  # mlx-1.5b (2e-4) is broken
 SKIP_KEYS = ("base_files", "adapter_sha256", "dev_json_sha256", "spider_db_sha256",
-             "questions", "generation", "code_files", "versions")  # fmt: skip
+             "questions", "generation", "code_files", "versions", "context")  # fmt: skip
 
 
 def db_hashes(items: list[HeldoutItem]) -> dict[str, str]:
@@ -65,10 +69,13 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--run", choices=[*TUNED, *BASES], required=True)
     parser.add_argument("--limit", type=int, help="smoke test: first N questions")
+    parser.add_argument("--context", choices=list(CONFIGS), default="full",
+                        help="prompt context configuration (phase 5 ablations)")  # fmt: skip
     args = parser.parse_args()
     run = args.run
     dev = ROOT / SPIDER / "dev.json"
-    every = load_spider_dev(dev, ROOT, f"{SPIDER}/database")
+    context = config_named(args.context)
+    every = load_spider_dev(dev, ROOT, f"{SPIDER}/database", context=args.context)
     dbs = db_hashes(every)  # before any query runs, the gold ones included
 
     def verify() -> None:
@@ -85,7 +92,8 @@ def main() -> int:
     weights = found[step]
     commit, dirty = git_state(REPO)
     code = (*CODE, "src/nl2sql/train/spider_eval.py", "scripts/score_spider.py",
-            "src/nl2sql/train/prompt.py", "src/nl2sql/data/schema_text.py")  # fmt: skip
+            "src/nl2sql/train/prompt.py", "src/nl2sql/data/schema_text.py",
+            "src/nl2sql/data/context.py")  # fmt: skip
     inputs: dict[str, Any] = {
         "base_model": str(base.relative_to(REPO)), "base_revision": revision,
         "base_files": base_files(base),
@@ -93,7 +101,7 @@ def main() -> int:
         "adapter_sha256": None if weights is None else sha256(weights),
         "step_chosen_on": "held-out set (runs/heldout/<run>/choice.json)",
         "dev_json_sha256": sha256(dev), "spider_db_sha256": dbs, "questions": len(items),
-        "dev_questions": len(every),
+        "dev_questions": len(every), "context": context.as_record(),
         "trained_on": "untuned base (no adapter)" if run in BASES
         else "bitsandbytes NF4 4-bit (Kaggle)" if run.startswith("kaggle-")
         else "MLX affine 4-bit, group 64 (Mac)",
@@ -108,9 +116,13 @@ def main() -> int:
         "Spider evaluator)",
     }  # fmt: skip
     out = OUT / run if not args.limit else OUT / "smoke" / run
+    if args.context != "full":
+        out = out / f"context-{args.context}"
     record = out / f"step-{step}.json"
     if record.exists():
         old = json.loads(record.read_text())
+        if "context" not in old["inputs"] and not args.limit:
+            raise SystemExit(f"{record}: a phase 4 record (the full context); not overwritten")
         if "lenient" in old and all(old["inputs"].get(k) == inputs[k] for k in SKIP_KEYS):
             print(f"{run}: already scored")
             return 0

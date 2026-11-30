@@ -45,13 +45,13 @@ def _clean_text(text: str) -> bool:
     )
 
 
-def _checked_name(name: str) -> str:
+def checked_name(name: str) -> str:
     if not name or len(name) > MAX_NAME_CHARS or not _clean_text(name):
         raise SchemaUnsafe(f"unsafe name {name[:20]!r}")
     return name
 
 
-def _checked_type(declared: str) -> str:
+def checked_type(declared: str) -> str:
     text = " ".join(declared.lower().split())
     return text if _TYPE.fullmatch(text) else ""
 
@@ -112,9 +112,15 @@ def _values(con: sqlite3.Connection, table: str, column: str, max_distinct: int)
         return ()
     finally:
         con.set_progress_handler(None, 0)
+    return shown_values(rows, max_distinct)
+
+
+def shown_values(rows: Sequence[Sequence[object]], max_distinct: int) -> tuple[str, ...]:
+    """Example values from ``(value, count)`` rows, most frequent first, at most
+    ``max_distinct + 1`` of them; shared by the SQLite and MySQL readers."""
     if not rows or len(rows) > max_distinct or not all(isinstance(r[0], str) for r in rows):
         return ()
-    if all(int(r[1]) == 1 for r in rows):  # every value unique: a name or id, not a category
+    if all(int(str(r[1])) == 1 for r in rows):  # every value unique: a name or id, not a category
         return ()
     values = [str(r[0]) for r in rows]
     if any(len(v) > MAX_VALUE_CHARS or not _clean_text(v) or not v.strip() for v in values):
@@ -140,15 +146,15 @@ def read_schema(db_path: Path, *, max_distinct: int = MAX_DISTINCT) -> tuple[Tab
             if str(r[0]) in plain
         ]
         for name in names:
-            _checked_name(name)
+            checked_name(name)
         tables: list[Table] = []
         for name in names:
             info = con.execute(f"pragma table_info({_q(name)})").fetchall()
             pks = {str(r[1]) for r in info if int(r[5]) > 0}
             columns = tuple(
                 Column(
-                    name=_checked_name(str(r[1])),
-                    type=_checked_type(str(r[2] or "")),
+                    name=checked_name(str(r[1])),
+                    type=checked_type(str(r[2] or "")),
                     primary_key=str(r[1]) in pks,
                     values=_values(con, name, str(r[1]), max_distinct),
                 )
@@ -163,7 +169,7 @@ def read_schema(db_path: Path, *, max_distinct: int = MAX_DISTINCT) -> tuple[Tab
                     to = key[int(r[1])] if int(r[1]) < len(key) else None
                 if to is not None:
                     fks.append(
-                        (_checked_name(str(r[3])), _checked_name(target), _checked_name(str(to)))
+                        (checked_name(str(r[3])), checked_name(target), checked_name(str(to)))
                     )
             tables.append(Table(name, columns, tuple(fks)))
         return tuple(tables)
@@ -171,13 +177,15 @@ def read_schema(db_path: Path, *, max_distinct: int = MAX_DISTINCT) -> tuple[Tab
         con.close()
 
 
-def render_table(table: Table, *, types: bool = True, values: bool = True) -> str:
+def render_table(
+    table: Table, *, types: bool = True, values: bool = True, primary_keys: bool = True
+) -> str:
     parts = []
     for c in table.columns:
         text = quote_ident(c.name)
         if types and c.type:
             text += f" {c.type}"
-        if c.primary_key:
+        if primary_keys and c.primary_key:
             text += " primary key"
         if values and c.values:
             text += " [values: " + ", ".join(_literal(v) for v in c.values) + "]"
@@ -186,9 +194,14 @@ def render_table(table: Table, *, types: bool = True, values: bool = True) -> st
 
 
 def render(
-    tables: Sequence[Table], *, types: bool = True, values: bool = True, foreign_keys: bool = True
+    tables: Sequence[Table],
+    *,
+    types: bool = True,
+    values: bool = True,
+    foreign_keys: bool = True,
+    primary_keys: bool = True,
 ) -> str:
-    lines = [render_table(t, types=types, values=values) for t in tables]
+    lines = [render_table(t, types=types, values=values, primary_keys=primary_keys) for t in tables]
     if not foreign_keys:
         return "\n".join(lines)
     present = {t.name for t in tables}

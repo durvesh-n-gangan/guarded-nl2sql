@@ -91,3 +91,19 @@ def test_a_database_folder_that_is_a_link_out_of_the_tree_is_refused(spider: Pat
 def test_a_title_case_query_over_several_lines_is_kept_whole() -> None:
     assert (lenient_sql("Select name\nFrom singer\nWhere age > 30")
             == "SQL: Select name From singer Where age > 30")  # fmt: skip
+
+
+def test_a_named_context_changes_only_the_schema_part_of_the_prompt(spider: Path) -> None:
+    dev = spider / "spider" / "dev.json"
+    full = load_spider_dev(dev, spider, "spider/database")[0].messages[1]["content"]
+    assert (
+        load_spider_dev(dev, spider, "spider/database", context="full")[0].messages[1]["content"]
+        == full
+    )
+    schema = load_spider_dev(dev, spider, "spider/database", context="schema")[0]
+    text = schema.messages[1]["content"]
+    assert "\nsinger (singer_id integer, name text, country text, age integer)\n" in text
+    assert "primary key" not in text
+    assert text.endswith("Question: Names of French singers?")
+    with pytest.raises(ValueError, match="unknown context"):
+        load_spider_dev(dev, spider, "spider/database", context="everything")
