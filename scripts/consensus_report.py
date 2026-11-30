@@ -241,7 +241,20 @@ def own(rows: list[dict[str, Any]], greedy: dict[str, str]) -> tuple[list[str], 
                        f"{MAX_DROP_POINTS:g}).")  # fmt: skip
     if timeouts:
         out.append(f"Not decidable: {timeouts} candidate queries ran out of time.")
+    _summary("own", {f"{arm}/{engine}": {
+        "correct": s["counts"].get("correct", 0), "safe": s["counts"].get("safe", 0),
+        "wrong": s["counts"].get("wrong", 0),
+        "reads_correct": s["by_category"]["read"].get("correct", 0), "n_reads": n_reads,
+        "wrong_reads_that_ran": s["wrong_reads_that_ran"], "rs": s["reliability"],
+    } for (arm, engine), s in summary.items()}
+        | {"passed": passed, "timeouts": timeouts})  # fmt: skip
     return out, passed
+
+
+def _summary(items: str, data: dict[str, Any]) -> None:
+    path = OUT / items / "summary.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=2, default=str) + "\n")
 
 
 def spider(rows: list[dict[str, Any]], greedy: dict[str, str]) -> tuple[list[str], bool]:
@@ -270,6 +283,12 @@ def spider(rows: list[dict[str, Any]], greedy: dict[str, str]) -> tuple[list[str
     caught = sum(before[q] != "correct" for q in flagged)
     health_lines, timeouts = health(rows, made)
     passed = drop <= MAX_DROP_POINTS and timeouts == 0
+    _summary("spider", {"greedy_correct": c.correct_before, "consensus_correct": c.correct_after,
+                        "greedy_wrong_rows": c.wrong_rows_before,
+                        "consensus_wrong_rows": c.wrong_rows_after, "asked": asked,
+                        "gained": c.gained, "lost": c.lost, "p": c.p_value, "drop": drop,
+                        "flagged": len(flagged), "flagged_greedy_not_correct": caught,
+                        "passed": passed, "timeouts": timeouts})  # fmt: skip
     within = "within" if drop <= MAX_DROP_POINTS else "beyond"
     out = [*health_lines, "",
            "| arm | correct | wrong rows | asked back |", "|---|---|---|---|",

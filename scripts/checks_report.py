@@ -112,8 +112,15 @@ def table(rows: list[tuple[dict[str, Check], bool]], excluded: Counter[str]) -> 
     return out
 
 
-def verdict(before: Mapping[str, str], after: Mapping[str, str], same: int) -> str:
+SUMMARY: dict[str, object] = {}
+
+
+def verdict(before: Mapping[str, str], after: Mapping[str, str], same: int, key: str) -> str:
     c = compare(before, after)
+    SUMMARY[key] = {"correct_before": c.correct_before, "correct_after": c.correct_after,
+                    "gained": c.gained, "lost": c.lost, "wrong_rows_before": c.wrong_rows_before,
+                    "wrong_rows_after": c.wrong_rows_after, "kept": c.kept,
+                    "same": same}  # fmt: skip
     return (f"Filter-coverage regeneration: correct {c.correct_before} -> {c.correct_after}, "
             f"gained {c.gained}, lost {c.lost}, wrong rows {c.wrong_rows_before} -> "
             f"{c.wrong_rows_after} ({same} swaps returned the same outcome); kept by the keep "
@@ -148,7 +155,7 @@ def spider() -> list[str]:
                 after[item.id] = score_answer(item, swap, ROOT).outcome
                 same += after[item.id] == outcome
     return ["## Spider dev (1,034 questions)", "", *table(rows, excluded), "",
-            verdict(before, after, same)]  # fmt: skip
+            verdict(before, after, same, "spider")]  # fmt: skip
 
 
 def own() -> list[str]:
@@ -182,7 +189,7 @@ def own() -> list[str]:
                     after[item.id] = score_item(item, swap, db)[0].outcome
                     same += after[item.id] == outcome
     return [f"## Development-set reads ({len(items)}, SQLite)", "", *table(rows, excluded), "",
-            verdict(before, after, same)]  # fmt: skip
+            verdict(before, after, same, "own")]  # fmt: skip
 
 
 def main() -> int:
@@ -200,6 +207,9 @@ def main() -> int:
            f"round 3). Executor time limit {RUN_SECONDS:g} s. Code commit {commit[:7]}.", "",
            *own(), "", *spider()]  # fmt: skip
     RESULT.write_text("\n".join(out) + "\n")
+    summary = REPO / "runs" / "checks_6.4" / "summary.json"
+    summary.parent.mkdir(parents=True, exist_ok=True)
+    summary.write_text(json.dumps(SUMMARY | {"code_commit": commit}, indent=2) + "\n")
     print("\n".join(out))
     return 0
 
