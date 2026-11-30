@@ -522,3 +522,16 @@ def test_identifiers_with_control_characters_are_rejected() -> None:
     # smuggle a client command into a dump that undo restores.
     assert "control" in rejected("create table `a\nb` (x int)", "mysql")
     assert "control" in rejected("alter table customers add column `a\tb` int", "mysql")
+
+
+def test_statement_kind_classifies_without_a_schema() -> None:
+    from nl2sql.gate import GateRejected, statement_kind
+
+    assert statement_kind("SELECT a FROM nowhere") == "read"
+    assert statement_kind("WITH x AS (SELECT 1) SELECT * FROM x") == "read"
+    assert statement_kind("UPDATE t SET a = 1") != "read"
+    assert statement_kind("DELETE FROM t") != "read"
+    with pytest.raises(GateRejected):
+        statement_kind("SELEC broken FROM")
+    with pytest.raises(ValueError, match="dialect"):
+        statement_kind("SELECT 1", dialect="oracle")  # type: ignore[arg-type]

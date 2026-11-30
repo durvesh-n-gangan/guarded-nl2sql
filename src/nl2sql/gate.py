@@ -407,6 +407,16 @@ def _key_lookup(root: exp.Expr, written: frozenset[str], schema: Schema) -> bool
     return unique and set(covered) == key and combinations <= MAX_KEY_LOOKUP_ROWS
 
 
+def statement_kind(sql: str, *, dialect: Dialect = "sqlite") -> Kind:
+    """The statement's kind (read or a write kind) without the schema checks of ``check``:
+    for sorting candidates (phase 6), never for deciding what may run. Raises GateRejected
+    if the text is refused or does not parse."""
+    if dialect not in _DIALECT_SAMPLES:
+        raise ValueError(f"unknown dialect {dialect!r}")
+    _check_text(sql)
+    return _classify(_parse(sql, dialect))[0]
+
+
 def check(sql: str, schema: Schema, *, dialect: Dialect = "sqlite") -> GateDecision:
     """Accept ``sql`` unchanged with its classification, or raise GateRejected."""
     if dialect not in _DIALECT_SAMPLES:
