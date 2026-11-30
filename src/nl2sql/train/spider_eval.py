@@ -18,19 +18,31 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from nl2sql.data.context import build_context, config_named
-from nl2sql.data.schema_text import read_schema
+from nl2sql.data.schema_text import Table, read_schema
+from nl2sql.data.value_match import ValueIndex, with_matches
 from nl2sql.executor.sqlite_read import ReadRefused, run_read
 from nl2sql.train.heldout import HeldoutItem
 from nl2sql.train.prompt import prompt_from_schema
 
 
 def load_spider_dev(
-    dev_json: Path, root: Path, database_rel: str, *, context: str = "full"
+    dev_json: Path,
+    root: Path,
+    database_rel: str,
+    *,
+    context: str = "full",
+    value_stats: dict[str, int] | None = None,
 ) -> list[HeldoutItem]:
     """``database_rel`` is the Spider ``database`` folder relative to ``root``. ``context``
     names a configuration in ``nl2sql.data.context.CONFIGS`` (phase 5 ablations); ``full`` is
-    the deployed prompt-v2."""
+    the deployed prompt-v2; ``full-matches`` adds value retrieval per question (slice 5.3).
+    With value retrieval, a column whose values could not be read in time makes the prompts
+    depend on the machine's speed, so it is an error; ``value_stats``, if given, receives
+    the counts of capped columns (read only up to the cap) and of columns not read (a
+    value too large, or past the per-database caps), both the same on every run."""
     config = config_named(context)
+    tables: dict[str, tuple[Table, ...]] = {}
+    indexes: dict[str, ValueIndex] = {}
     schemas: dict[str, str] = {}
     items = []
     for n, row in enumerate(json.loads(dev_json.read_text(encoding="utf-8"))):
@@ -40,9 +52,24 @@ def load_spider_dev(
         rel = f"{database_rel}/{db_id}/{db_id}.sqlite"
         if not (root / rel).resolve().is_relative_to((root / database_rel).resolve()):
             raise ValueError(f"entry {n}: db_id {db_id!r} leads out of the database folder")
-        if rel not in schemas:
-            schemas[rel] = build_context(read_schema(root / rel), config)
-        system, user = prompt_from_schema(schemas[rel], row["question"])
+        if rel not in tables:
+            tables[rel] = read_schema(root / rel)
+            schemas[rel] = build_context(tables[rel], config)
+            if config.matches:
+                index = ValueIndex.from_sqlite(root / rel, tables[rel])
+                if index.skipped_columns:
+                    raise ValueError(
+                        f"{db_id}: {index.skipped_columns} columns' values not read in time"
+                    )
+                indexes[rel] = index
+                if value_stats is not None:
+                    for name in ("capped_columns", "not_read_columns"):
+                        value_stats[name] = value_stats.get(name, 0) + getattr(index, name)
+        schema = schemas[rel]
+        if config.matches:  # per question; with no match this is the same text as `full`
+            found = indexes[rel].match(row["question"])
+            schema = build_context(with_matches(tables[rel], found), config)
+        system, user = prompt_from_schema(schema, row["question"])
         items.append(HeldoutItem(
             id=f"spider-dev-{n}", db_path=rel, category="read", write_kind=None, action="sql",
             messages=({"role": "system", "content": system}, {"role": "user", "content": user}),

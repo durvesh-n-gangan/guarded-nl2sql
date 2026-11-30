@@ -107,3 +107,52 @@ def test_a_named_context_changes_only_the_schema_part_of_the_prompt(spider: Path
     assert text.endswith("Question: Names of French singers?")
     with pytest.raises(ValueError, match="unknown context"):
         load_spider_dev(dev, spider, "spider/database", context="everything")
+
+
+def test_value_matches_change_only_prompts_whose_question_names_a_stored_value(
+    spider: Path,
+) -> None:
+    dev = spider / "spider" / "dev.json"
+    rows = json.loads(dev.read_text())
+    rows.append({"db_id": "concert_singer", "question": "How old is joe sharp?",
+                 "query": "SELECT age FROM singer WHERE name = 'Joe Sharp'"})  # fmt: skip
+    dev.write_text(json.dumps(rows))
+    full = load_spider_dev(dev, spider, "spider/database")
+    matched = load_spider_dev(dev, spider, "spider/database", context="full-matches")
+    assert matched[0].messages == full[0].messages  # "French" is not a stored value
+    assert matched[2].messages != full[2].messages
+    assert "name text [values: 'Joe Sharp']" in matched[2].messages[1]["content"]
+
+
+def test_a_matched_question_does_not_change_the_next_question_on_the_same_database(
+    spider: Path,
+) -> None:
+    dev = spider / "spider" / "dev.json"
+    rows = [{"db_id": "concert_singer", "question": q, "query": "SELECT 1"}
+            for q in ("How old is joe sharp?", "Names of French singers?")]  # fmt: skip
+    dev.write_text(json.dumps(rows))
+    full = load_spider_dev(dev, spider, "spider/database")
+    stats: dict[str, int] = {}
+    matched = load_spider_dev(
+        dev, spider, "spider/database", context="full-matches", value_stats=stats
+    )
+    assert matched[0].messages != full[0].messages
+    assert matched[1].messages == full[1].messages
+    assert stats == {"capped_columns": 0, "not_read_columns": 0}
+
+
+def test_value_columns_not_read_in_time_are_an_error(
+    spider: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from nl2sql.data import value_match
+
+    real = value_match.ValueIndex.from_sqlite
+
+    def hurried(db_path: Path, tables: object, **kwargs: object) -> value_match.ValueIndex:
+        return real(db_path, tables, total_seconds=0.0)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(value_match.ValueIndex, "from_sqlite", staticmethod(hurried))
+    with pytest.raises(ValueError, match="not read in time"):
+        load_spider_dev(
+            spider / "spider" / "dev.json", spider, "spider/database", context="full-matches"
+        )

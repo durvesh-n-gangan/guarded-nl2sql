@@ -93,7 +93,8 @@ def main() -> int:
     commit, dirty = git_state(REPO)
     code = (*CODE, "src/nl2sql/train/spider_eval.py", "scripts/score_spider.py",
             "src/nl2sql/train/prompt.py", "src/nl2sql/data/schema_text.py",
-            "src/nl2sql/data/context.py")  # fmt: skip
+            "src/nl2sql/data/context.py", "src/nl2sql/data/value_match.py",
+            "src/nl2sql/data/fk_infer.py")  # fmt: skip
     inputs: dict[str, Any] = {
         "base_model": str(base.relative_to(REPO)), "base_revision": revision,
         "base_files": base_files(base),

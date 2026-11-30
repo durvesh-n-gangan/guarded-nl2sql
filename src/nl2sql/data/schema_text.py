@@ -115,6 +115,13 @@ def _values(con: sqlite3.Connection, table: str, column: str, max_distinct: int)
     return shown_values(rows, max_distinct)
 
 
+def safe_value(value: str) -> bool:
+    """The one filter every stored value passes before it can reach a prompt (example values
+    here, value matches in ``value_match``): short, not blank, no control, format or
+    separator characters."""
+    return 0 < len(value) <= MAX_VALUE_CHARS and bool(value.strip()) and _clean_text(value)
+
+
 def shown_values(rows: Sequence[Sequence[object]], max_distinct: int) -> tuple[str, ...]:
     """Example values from ``(value, count)`` rows, most frequent first, at most
     ``max_distinct + 1`` of them; shared by the SQLite and MySQL readers."""
@@ -123,7 +130,7 @@ def shown_values(rows: Sequence[Sequence[object]], max_distinct: int) -> tuple[s
     if all(int(str(r[1])) == 1 for r in rows):  # every value unique: a name or id, not a category
         return ()
     values = [str(r[0]) for r in rows]
-    if any(len(v) > MAX_VALUE_CHARS or not _clean_text(v) or not v.strip() for v in values):
+    if not all(safe_value(v) for v in values):
         return ()
     return tuple(values[:SHOWN_VALUES])
 
