@@ -12,6 +12,8 @@ so one prompt format serves both engines.
 - ``full-matches``: ``full`` plus value retrieval (slice 5.3): stored values equal to words of
   the question are shown in their column's ``[values: ...]`` list. It depends on the question,
   so callers apply ``value_match.with_matches`` before ``build_context``.
+- ``full-examples``: ``full`` plus up to five confirmed question-and-SQL pairs of the same
+  database (slice 5.4, ``example_memory``), passed to ``prompt_from_schema`` per question.
 
 The MySQL reader takes names only from ``information_schema`` and checks each one as the
 SQLite reader does; every statement is fixed text with quoted identifiers, never model output.
@@ -46,12 +48,17 @@ class ContextConfig:
     keys: bool
     values: bool
     matches: bool = False  # value retrieval (slice 5.3): per question, see nl2sql.data.value_match
+    examples: bool = False  # example memory (slice 5.4): per question, see example_memory
 
     def as_record(self) -> dict[str, Any]:
         name = next(n for n, c in CONFIGS.items() if c == self)
         record = {"name": name, "types": self.types, "keys": self.keys, "values": self.values}
         # recorded only where on, so the records of the 5.1 contexts keep their shape
-        return record | {"matches": True} if self.matches else record
+        return (
+            record
+            | ({"matches": True} if self.matches else {})
+            | ({"examples": True} if self.examples else {})
+        )
 
 
 CONFIGS: dict[str, ContextConfig] = {
@@ -59,6 +66,7 @@ CONFIGS: dict[str, ContextConfig] = {
     "schema": ContextConfig(types=True, keys=False, values=False),
     "full-no-types": ContextConfig(types=False, keys=True, values=True),
     "full-matches": ContextConfig(types=True, keys=True, values=True, matches=True),
+    "full-examples": ContextConfig(types=True, keys=True, values=True, examples=True),
 }
 
 

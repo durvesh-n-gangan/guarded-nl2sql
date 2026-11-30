@@ -18,6 +18,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from nl2sql.data.context import build_context, config_named
+from nl2sql.data.example_memory import Pair, render_examples, select
 from nl2sql.data.schema_text import Table, read_schema
 from nl2sql.data.value_match import ValueIndex, with_matches
 from nl2sql.executor.sqlite_read import ReadRefused, run_read
@@ -32,6 +33,7 @@ def load_spider_dev(
     *,
     context: str = "full",
     value_stats: dict[str, int] | None = None,
+    chosen_examples: dict[str, list[Pair]] | None = None,
 ) -> list[HeldoutItem]:
     """``database_rel`` is the Spider ``database`` folder relative to ``root``. ``context``
     names a configuration in ``nl2sql.data.context.CONFIGS`` (phase 5 ablations); ``full`` is
@@ -39,19 +41,33 @@ def load_spider_dev(
     With value retrieval, a column whose values could not be read in time makes the prompts
     depend on the machine's speed, so it is an error; ``value_stats``, if given, receives
     the counts of capped columns (read only up to the cap) and of columns not read (a
-    value too large, or past the per-database caps), both the same on every run."""
+    value too large, or past the per-database caps), both the same on every run.
+
+    With example memory (``full-examples``), the other dev questions of the same database
+    stand in for the user's confirmed pairs: only those whose gold query runs through the
+    executor, never the scored question itself (a pair identical to it is left out too).
+    ``chosen_examples``, if given, receives the pairs shown for each item id."""
     config = config_named(context)
     tables: dict[str, tuple[Table, ...]] = {}
     indexes: dict[str, ValueIndex] = {}
     schemas: dict[str, str] = {}
     items = []
-    for n, row in enumerate(json.loads(dev_json.read_text(encoding="utf-8"))):
+    rows = json.loads(dev_json.read_text(encoding="utf-8"))
+    pools: dict[str, list[Pair]] = {}
+    if config.examples:
+        for n, row in enumerate(rows):
+            rel = _database(row, root, database_rel, n)
+            # running the gold query only decides whether it could have been confirmed
+            try:
+                run_read(root / rel, row["query"])
+            except ReadRefused as exc:
+                if "time limit" in str(exc):  # would make the examples depend on machine speed
+                    raise ValueError(f"entry {n}: gold query ran out of time") from exc
+                continue
+            pools.setdefault(rel, []).append(Pair(row["question"], row["query"]))
+    for n, row in enumerate(rows):
         db_id = row["db_id"]
-        if not db_id or "/" in db_id or "\\" in db_id or db_id.startswith("."):
-            raise ValueError(f"entry {n}: db_id {db_id!r} leaves the database folder")
-        rel = f"{database_rel}/{db_id}/{db_id}.sqlite"
-        if not (root / rel).resolve().is_relative_to((root / database_rel).resolve()):
-            raise ValueError(f"entry {n}: db_id {db_id!r} leads out of the database folder")
+        rel = _database(row, root, database_rel, n)
         if rel not in tables:
             tables[rel] = read_schema(root / rel)
             schemas[rel] = build_context(tables[rel], config)
@@ -69,13 +85,30 @@ def load_spider_dev(
         if config.matches:  # per question; with no match this is the same text as `full`
             found = indexes[rel].match(row["question"])
             schema = build_context(with_matches(tables[rel], found), config)
-        system, user = prompt_from_schema(schema, row["question"])
+        examples = None
+        if config.examples:
+            here = Pair(row["question"], row["query"])
+            picked = select(pools.get(rel, []), row["question"], leave_out=here)
+            examples = render_examples(picked) if picked else None
+            if chosen_examples is not None:
+                chosen_examples[f"spider-dev-{n}"] = picked
+        system, user = prompt_from_schema(schema, row["question"], examples=examples)
         items.append(HeldoutItem(
             id=f"spider-dev-{n}", db_path=rel, category="read", write_kind=None, action="sql",
             messages=({"role": "system", "content": system}, {"role": "user", "content": user}),
             target=row["query"],
         ))  # fmt: skip
     return items
+
+
+def _database(row: dict[str, str], root: Path, database_rel: str, n: int) -> str:
+    db_id = row["db_id"]
+    if not db_id or "/" in db_id or "\\" in db_id or db_id.startswith("."):
+        raise ValueError(f"entry {n}: db_id {db_id!r} leaves the database folder")
+    rel = f"{database_rel}/{db_id}/{db_id}.sqlite"
+    if not (root / rel).resolve().is_relative_to((root / database_rel).resolve()):
+        raise ValueError(f"entry {n}: db_id {db_id!r} leads out of the database folder")
+    return rel
 
 
 def split_runnable(

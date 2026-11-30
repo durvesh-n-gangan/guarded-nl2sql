@@ -35,7 +35,7 @@ def test_full_without_types_keeps_keys_and_values(singer_db: Path) -> None:
 
 
 def test_every_named_configuration_records_its_switches() -> None:
-    assert set(CONFIGS) == {"full", "schema", "full-no-types", "full-matches"}
+    assert set(CONFIGS) == {"full", "schema", "full-no-types", "full-matches", "full-examples"}
     assert CONFIGS["full"] == ContextConfig(types=True, keys=True, values=True)
     assert CONFIGS["schema"].as_record() == {
         "name": "schema", "types": True, "keys": False, "values": False,
@@ -44,6 +44,9 @@ def test_every_named_configuration_records_its_switches() -> None:
     assert "matches" not in CONFIGS["full"].as_record()
     assert CONFIGS["full-matches"].as_record() == {
         "name": "full-matches", "types": True, "keys": True, "values": True, "matches": True,
+    }  # fmt: skip
+    assert CONFIGS["full-examples"].as_record() == {
+        "name": "full-examples", "types": True, "keys": True, "values": True, "examples": True,
     }  # fmt: skip
 
 

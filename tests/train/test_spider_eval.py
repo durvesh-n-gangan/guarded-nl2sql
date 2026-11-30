@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from nl2sql.data.example_memory import Pair
 from nl2sql.train.heldout import score_answer
 from nl2sql.train.prompt import SYSTEM_PROMPT
 from nl2sql.train.spider_eval import lenient_sql, load_spider_dev, split_runnable
@@ -155,4 +156,46 @@ def test_value_columns_not_read_in_time_are_an_error(
     with pytest.raises(ValueError, match="not read in time"):
         load_spider_dev(
             spider / "spider" / "dev.json", spider, "spider/database", context="full-matches"
+        )
+
+
+def test_examples_are_other_runnable_questions_of_the_same_database(spider: Path) -> None:
+    dev = spider / "spider" / "dev.json"
+    rows = [
+        {"db_id": "concert_singer", "question": "How many singers are there?",
+         "query": "SELECT count(*) FROM singer"},
+        {"db_id": "concert_singer", "question": "Count the singers from France.",
+         "query": "SELECT count(*) FROM singer WHERE country = 'France'"},
+        {"db_id": "concert_singer", "question": "Which singers are broken?",
+         "query": "SELECT nonsense FROM nowhere"},
+        {"db_id": "concert_singer", "question": "List stadium names.",
+         "query": "SELECT name FROM stadium"},
+    ]  # fmt: skip
+    dev.write_text(json.dumps(rows))
+    full = load_spider_dev(dev, spider, "spider/database")
+    chosen: dict[str, list[Pair]] = {}
+    items = load_spider_dev(
+        dev, spider, "spider/database", context="full-examples", chosen_examples=chosen
+    )
+    first = items[0].messages[1]["content"]
+    assert "Examples:\nQuestion: Count the singers from France.\n" in first
+    assert "How many singers are there?\nSQL:" not in first  # never the scored question
+    assert "broken" not in first  # its gold does not run, so it is not a confirmed pair
+    assert chosen["spider-dev-0"] == [Pair(rows[1]["question"], rows[1]["query"])]
+    assert chosen["spider-dev-3"] == []  # no word in common with any other question
+    assert items[3].messages == full[3].messages
+
+
+def test_a_gold_query_that_runs_out_of_time_is_an_error_for_examples(
+    spider: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from nl2sql.executor.sqlite_read import ReadRefused
+
+    def slow(*args: object, **kwargs: object) -> None:
+        raise ReadRefused("time limit of 5s exceeded")
+
+    monkeypatch.setattr("nl2sql.train.spider_eval.run_read", slow)
+    with pytest.raises(ValueError, match="ran out of time"):
+        load_spider_dev(
+            spider / "spider" / "dev.json", spider, "spider/database", context="full-examples"
         )

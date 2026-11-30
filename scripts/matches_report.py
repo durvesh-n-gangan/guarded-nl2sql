@@ -23,8 +23,8 @@ import argparse
 from pathlib import Path
 
 from context_report import SHARED, SHARED_PER_MODEL, load
-from score_heldout import sha256
-from score_spider import REPO, ROOT, SPIDER
+from score_heldout import REPO, sha256
+from score_spider import ROOT, SPIDER
 
 from nl2sql.evaluation.ablation import compare
 from nl2sql.train.spider_eval import load_spider_dev

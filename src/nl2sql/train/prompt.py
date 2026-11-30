@@ -53,11 +53,17 @@ def _prompt(
     )
 
 
-def prompt_from_schema(schema: str, question: str, hints: str | None = None) -> tuple[str, str]:
-    """System and user text around an already rendered schema (phase 5 context builder)."""
+def prompt_from_schema(
+    schema: str, question: str, hints: str | None = None, examples: str | None = None
+) -> tuple[str, str]:
+    """System and user text around an already rendered schema (phase 5 context builder).
+    ``examples``: an ``example_memory.render_examples`` block (slice 5.4); without it the text
+    is exactly prompt-v2."""
     user = f"Database schema:\n{schema}\n\n"
     if hints:
         user += f"Hints: {hints}\n\n"
+    if examples:
+        user += f"Examples:\n{examples}\n\n"
     return SYSTEM_PROMPT, user + f"Question: {question}"
 
 

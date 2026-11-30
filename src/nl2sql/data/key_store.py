@@ -40,7 +40,7 @@ class KeyStore:
             raise ValueError(f"{where} is larger than {MAX_BYTES} bytes")
         try:
             data = json.loads(self.path.read_text(encoding="utf-8"))
-        except (json.JSONDecodeError, UnicodeDecodeError, RecursionError) as exc:
+        except (ValueError, RecursionError) as exc:
             raise ValueError(f"{where} is not valid JSON") from exc
         if not isinstance(data, dict) or data.get("format") != FORMAT:
             raise ValueError(f"{where} is not in format {FORMAT}")
@@ -90,17 +90,29 @@ class KeyStore:
             "database": self.database,
             "decisions": [names | {"confirmed": ok} for names, ok in decisions.values()],
         }
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(dir=self.path.parent, prefix=".keys-", suffix=".tmp")
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                json.dump(data, f, indent=2)
-                f.flush()
-                os.fsync(f.fileno())  # on disk before it replaces the old file
-            os.replace(tmp, self.path)  # whole-file replace: a crash never leaves half a file
-        except BaseException:
-            Path(tmp).unlink(missing_ok=True)
-            raise
+        write_json_atomic(self.path, data)
+
+
+def write_json_atomic(path: Path, data: object) -> None:
+    """Replaces ``path`` whole: written to a temporary file in the same folder, flushed to
+    disk, then renamed over it, so a crash never leaves half a file (stores of slice 5.2 and
+    5.4)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".store-", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2, ensure_ascii=False)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+    folder = os.open(path.parent, os.O_RDONLY)
+    try:
+        os.fsync(folder)  # the rename itself survives a power loss
+    finally:
+        os.close(folder)
 
 
 def apply_confirmed(tables: Sequence[Table], store: KeyStore) -> tuple[Table, ...]:
