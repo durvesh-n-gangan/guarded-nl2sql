@@ -80,10 +80,10 @@ _TEMPORAL_TYPES = frozenset({"date", "datetime", "timestamp", "time"})
 # reader for 2 s per column (security review, 30 Nov)
 TOTAL_VALUE_SECONDS = 30.0
 # MySQL errors that mean "this value query ran out of time": no values, the read goes on
-_TIMEOUT_ERRORS = frozenset({1317, 3024})
+MYSQL_TIMEOUT_ERRORS = frozenset({1317, 3024})
 
 
-def _bq(name: str) -> str:
+def mysql_ident(name: str) -> str:
     return "`" + name.replace("`", "``") + "`"
 
 
@@ -97,18 +97,18 @@ def _mysql_values(
     is still rejected by ``shown_values``. The statement takes no parameters (the limit is an
     int written in), so a ``%`` in a name is never read as a placeholder."""
     ms = int(VALUE_QUERY_SECONDS * 1000)
-    col = _bq(column)
+    col = mysql_ident(column)
     text = f"convert({col}, char)" if temporal else col
     v = f"left(convert({text} using utf8mb4), {MAX_VALUE_CHARS + 1}) collate utf8mb4_bin"
     try:
         cur.execute(
             f"select /*+ MAX_EXECUTION_TIME({ms}) */ {v}, count(*) "  # noqa: S608
-            f"from {_bq(database)}.{_bq(table)} where {col} is not null "
+            f"from {mysql_ident(database)}.{mysql_ident(table)} where {col} is not null "
             f"group by 1 order by 2 desc, 1 limit {int(max_distinct) + 1}"
         )
         rows = cur.fetchall()
     except pymysql.err.OperationalError as exc:
-        if exc.args and exc.args[0] in _TIMEOUT_ERRORS:  # too slow: no example values
+        if exc.args and exc.args[0] in MYSQL_TIMEOUT_ERRORS:  # too slow: no example values
             return ()
         raise
     return shown_values(rows, max_distinct)
