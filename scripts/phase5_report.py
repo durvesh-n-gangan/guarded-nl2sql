@@ -35,8 +35,8 @@ PAIRS = (
     ("+ value retrieval", ("kaggle-7b-r3", "full"), ("kaggle-7b-r3", "full-matches"), True,
      "untrained use of the trained values syntax"),
     ("+ example memory", ("kaggle-7b-r3", "full"), ("kaggle-7b-r3", "full-examples"), True,
-     "untrained prompt part; most examples carry the scored question's own SQL "
-     "(results/context_5.4.md)"),
+     "untrained prompt part; 876 prompts show an example with their own gold SQL, so most "
+     "of the gain is recall; on the other 157 it is 128 -> 135 (results/context_5.4.md)"),
 )  # fmt: skip
 
 
