@@ -34,6 +34,8 @@ from score_heldout import (
     sha256,
 )
 
+from prompt_check import prompts_sha256
+
 from nl2sql.data.context import CONFIGS, config_named
 from nl2sql.evaluation.manifest import git_state
 from nl2sql.train.heldout import HeldoutItem, score_answer
@@ -46,7 +48,8 @@ OUT = REPO / "runs" / "spider_dev"
 TUNED = ("kaggle-7b", "mlx-3b", "mlx-1.5b-lr1e-04", "kaggle-1.5b", "mlx-3b-r2",
          "mlx-3b-r3", "mlx-1.5b-r3-lr1e-04", "kaggle-7b-r3")  # mlx-1.5b (2e-4) is broken
 SKIP_KEYS = ("base_files", "adapter_sha256", "dev_json_sha256", "spider_db_sha256",
-             "questions", "generation", "code_files", "versions", "context")  # fmt: skip
+             "questions", "generation", "code_files", "versions", "context",
+             "prompts_sha256")  # fmt: skip
 
 
 def db_hashes(items: list[HeldoutItem]) -> dict[str, str]:
@@ -103,6 +106,7 @@ def main() -> int:
         "adapter_sha256": None if weights is None else sha256(weights),
         "step_chosen_on": "held-out set (runs/heldout/<run>/choice.json)",
         "dev_json_sha256": sha256(dev), "spider_db_sha256": dbs, "questions": len(items),
+        "prompts_sha256": prompts_sha256(every),
         "dev_questions": len(every), "context": context.as_record(),
         "trained_on": "untuned base (no adapter)" if run in BASES
         else "bitsandbytes NF4 4-bit (Kaggle)" if run.startswith("kaggle-")

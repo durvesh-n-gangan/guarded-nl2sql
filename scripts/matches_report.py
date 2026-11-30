@@ -7,7 +7,8 @@ Compares runs/spider_dev/kaggle-7b-r3/step-<N>.json (``full``, phase 4) with
 runs/spider_dev/kaggle-7b-r3/context-full-matches/step-<N>.json (scripts/score_spider.py
 --context full-matches), paired on the same 1,034 questions, under the keep rule of
 nl2sql.evaluation.ablation. Most prompts do not change (no question word equals a stored
-value), so gains and losses are split by whether the prompt changed. An unchanged prompt
+value), so gains and losses are split by whether the prompt changed. The current code must
+build the prompts the run was scored on (scripts/prompt_check.py). An unchanged prompt
 must give the same answer in both runs (greedy decoding); if any does not, the two runs differ
 in something other than value retrieval and no keep verdict is given.
 
@@ -23,7 +24,7 @@ import argparse
 from pathlib import Path
 
 from context_report import SHARED, SHARED_PER_MODEL, load
-from score_heldout import REPO, sha256
+from prompt_check import prompts_sha256, same_prompts
 from score_spider import ROOT, SPIDER
 
 from nl2sql.evaluation.ablation import compare
@@ -31,19 +32,17 @@ from nl2sql.train.spider_eval import load_spider_dev
 
 RUN = "kaggle-7b-r3"
 RESULT = Path(__file__).resolve().parents[1] / "results" / "context_5.3.md"
-# the code that decides which prompts change: the scored run must have used these exact files
-MATCHER = ("src/nl2sql/data/value_match.py", "src/nl2sql/data/context.py",
-           "src/nl2sql/data/schema_text.py", "src/nl2sql/data/fk_infer.py",
-           "src/nl2sql/train/spider_eval.py")  # fmt: skip
 
 
-def changed_prompts(stats: dict[str, int]) -> set[str]:
+def changed_prompts(stats: dict[str, int]) -> tuple[set[str], str]:
+    """Ids whose prompt changes, and the sha256 of all full-matches prompts."""
     dev = ROOT / SPIDER / "dev.json"
     full = load_spider_dev(dev, ROOT, f"{SPIDER}/database")
     matched = load_spider_dev(
         dev, ROOT, f"{SPIDER}/database", context="full-matches", value_stats=stats
     )
-    return {a.id for a, b in zip(full, matched, strict=True) if a.messages != b.messages}
+    ids = {a.id for a, b in zip(full, matched, strict=True) if a.messages != b.messages}
+    return ids, prompts_sha256(matched)
 
 
 def main() -> int:
@@ -51,21 +50,15 @@ def main() -> int:
     parser.add_argument("--count", action="store_true", help="only count changed prompts")
     args = parser.parse_args()
     stats: dict[str, int] = {}
-    changed = changed_prompts(stats)
+    changed, current = changed_prompts(stats)
     capped, not_read = stats.get("capped_columns", 0), stats.get("not_read_columns", 0)
     if args.count:
         print(f"{len(changed)} of 1034 Spider dev prompts change with value retrieval; "
               f"{capped} columns read only up to the cap, {not_read} not read")  # fmt: skip
         return 0
     (before, b_out), (after, a_out) = load(RUN, "full"), load(RUN, "full-matches")
-    for f in MATCHER:
-        if after["inputs"]["code_files"].get(f) != sha256(REPO / f):
-            raise SystemExit(f"{f} changed since the full-matches run; the split would not match")
-    if before["step"] != after["step"]:
-        raise SystemExit("the two runs were scored at different steps")
-    for key in SHARED + SHARED_PER_MODEL:
-        if before["inputs"][key] != after["inputs"][key]:
-            raise SystemExit(f"{key} differs; not a paired comparison")
+    if not same_prompts(after, current, ROOT, SPIDER):
+        raise SystemExit("the current code builds other prompts than the full-matches run had")
     same = [q for q in b_out if q not in changed]
     moved = [q for q in same if b_out[q] != a_out[q]]
     every = compare(b_out, a_out)

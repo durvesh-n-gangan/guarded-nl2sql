@@ -21,7 +21,7 @@ import argparse
 from pathlib import Path
 
 from context_report import SHARED, SHARED_PER_MODEL, load
-from score_heldout import REPO, sha256
+from prompt_check import prompts_sha256, same_prompts
 from score_spider import ROOT, SPIDER
 
 from nl2sql.data.example_memory import Pair, same_sql
@@ -30,12 +30,9 @@ from nl2sql.train.spider_eval import load_spider_dev
 
 RUN = "kaggle-7b-r3"
 RESULT = Path(__file__).resolve().parents[1] / "results" / "context_5.4.md"
-CHOOSER = ("src/nl2sql/data/example_memory.py", "src/nl2sql/data/context.py",
-           "src/nl2sql/data/schema_text.py", "src/nl2sql/data/value_match.py",
-           "src/nl2sql/train/spider_eval.py", "src/nl2sql/train/prompt.py")  # fmt: skip
 
 
-def groups() -> dict[str, set[str]]:
+def groups() -> tuple[dict[str, set[str]], str]:
     dev = ROOT / SPIDER / "dev.json"
     chosen: dict[str, list[Pair]] = {}
     items = load_spider_dev(
@@ -51,14 +48,14 @@ def groups() -> dict[str, set[str]]:
             out["same-SQL example"].add(item.id)
         else:
             out["examples, none of the same SQL"].add(item.id)
-    return out
+    return out, prompts_sha256(items)
 
 
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--count", action="store_true", help="only count the groups")
     args = parser.parse_args()
-    split = groups()
+    split, current = groups()
     if args.count:
         for name, ids in split.items():
             print(f"{name}: {len(ids)}")
@@ -69,9 +66,8 @@ def main() -> int:
     for key in SHARED + SHARED_PER_MODEL:
         if before["inputs"][key] != after["inputs"][key]:
             raise SystemExit(f"{key} differs; not a paired comparison")
-    for f in CHOOSER:
-        if after["inputs"]["code_files"].get(f) != sha256(REPO / f):
-            raise SystemExit(f"{f} changed since the full-examples run; the split would differ")
+    if not same_prompts(after, current, ROOT, SPIDER):
+        raise SystemExit("the current code builds other prompts than the full-examples run had")
     same = split["no example (prompt unchanged)"]
     moved = sorted(q for q in same if b_out[q] != a_out[q])
     every = compare(b_out, a_out)
