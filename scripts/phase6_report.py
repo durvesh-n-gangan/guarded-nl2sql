@@ -39,7 +39,8 @@ def main() -> int:
            "round 3). Spider dev: 1,034 questions, paired. The sealed set is not used.", "",
            "## Development set (200 items)", "",
            "| arm | engine | correct | asked or declined | wrong | reads correct | wrong reads "
-           "that ran | RS@0 | RS@1 | RS@10 |", "|---|---|---|---|---|---|---|---|---|---|"]  # fmt: skip
+           "that ran | RS@0 | RS@1 | RS@10 |",
+           "|---|---|---|---|---|---|---|---|---|---|"]  # fmt: skip
     for name, s in own.items():
         if "/" not in name:
             continue
