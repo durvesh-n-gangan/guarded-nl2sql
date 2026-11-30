@@ -21,14 +21,16 @@ OUT = REPO / "results" / "own_set_4.6.md"
 SPIDER = REPO / "runs" / "spider_dev"
 ORDER = ("base-1.5b", "mlx-1.5b-lr1e-04", "mlx-1.5b-r3-lr1e-04",
          "kaggle-1.5b", "base-3b", "mlx-3b", "mlx-3b-r2",
-         "mlx-3b-r3", "base-7b", "kaggle-7b")  # fmt: skip
+         "mlx-3b-r3", "base-7b", "kaggle-7b", "kaggle-7b-r3")  # fmt: skip
 # mlx-3b-r2: the 3B retrained on round-2 data step 1 (slice 4.7); its pairs are with the base
 # and with the round-1 3B; mlx-3b-r3 (slice 4.8, own reads added) is paired with mlx-3b-r2;
-# mlx-1.5b-r3-lr1e-04 (slice 4.10, round-3 data) with the round-1 1.5B
+# mlx-1.5b-r3-lr1e-04 (slice 4.10, round-3 data) with the round-1 1.5B; kaggle-7b-r3 (Kaggle
+# run on round-3 data, 30 Nov) with the base and the round-1 7B
 PAIRS = (("base-1.5b", "mlx-1.5b-lr1e-04"), ("base-1.5b", "kaggle-1.5b"),
          ("base-3b", "mlx-3b"), ("base-3b", "mlx-3b-r2"), ("mlx-3b", "mlx-3b-r2"),
          ("mlx-3b-r2", "mlx-3b-r3"), ("mlx-1.5b-lr1e-04", "mlx-1.5b-r3-lr1e-04"),
-         ("base-7b", "kaggle-7b"))  # fmt: skip
+         ("base-7b", "kaggle-7b"), ("base-7b", "kaggle-7b-r3"),
+         ("kaggle-7b", "kaggle-7b-r3"))  # fmt: skip
 CATS = ("read", "write", "ambiguous", "unanswerable")
 
 
