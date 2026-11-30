@@ -26,6 +26,7 @@ import sqlglot
 from sqlglot import exp
 from sqlglot.errors import SqlglotError
 
+from nl2sql.consensus import WriteEffect
 from nl2sql.data.schema_text import MAX_NAME_CHARS, MAX_VALUE_CHARS, _clean_text
 from nl2sql.executor.mysql_exec import MySQLDryRun
 from nl2sql.executor.sqlite_write import DryRunResult
@@ -225,3 +226,31 @@ def confirmation_text(
         names = ", ".join(_name(t) for t in sorted(triggers))
         text += f" Approved triggers on these tables: {names}."
     return text
+
+
+def effect_of(sql: str, result: DryRunResult) -> WriteEffect:
+    """A SQLite dry run as write consensus compares it (slice 6.2): the exact rows changed
+    (values as the executor's exact "type:HEX" forms, so 1 and 1.0 or 'a' and 'A' differ),
+    schema changes and rows lost or created; and the sentence the user would approve. The
+    dry run describes schema changes coarsely ("table t changed"), so a schema change also
+    keys on its statement as rendered from the parse: two different schema statements never
+    share a group (fail-closed: they ask)."""
+    rows = sorted(
+        repr((c.table, c.op, c.old_exact or c.old, c.new_exact or c.new)) for c in result.changes
+    )
+    tree = _parse(sql, "sqlite")
+    rendered = tree.sql(dialect="sqlite", comments=False) if tree is not None else sql
+    statement = _shown(rendered, MAX_CONDITION_CHARS, "statement")
+    key = (
+        tuple(rows),
+        tuple(sorted(result.schema_changes)),
+        tuple(sorted(result.rows_lost.items())),
+        tuple(sorted(result.rows_created.items())),
+        rendered if result.schema_changes else None,
+    )
+    sentence = confirmation_text(
+        sql, from_sqlite(result), schema_changes=result.schema_changes,
+        rows_lost=result.rows_lost, rows_created=result.rows_created,
+        indirect=result.cascade_tables, triggers=result.triggers,
+    )  # fmt: skip
+    return WriteEffect(key, sentence, statement)

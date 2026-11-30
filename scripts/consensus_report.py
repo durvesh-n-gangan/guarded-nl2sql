@@ -16,9 +16,13 @@ the decision with the same current code:
 - spider: execution accuracy on the 1,034 Spider dev questions, paired. The greedy answer is
   rescored and must match the recorded outcome; a question asked back counts as not correct
   (Spider questions are all answerable).
+On the own set a third arm adds write consensus (slice 6.2): a request whose greedy answer is a
+write goes through nl2sql.consensus.decide_write, each write candidate dry-run on SQLite (rolled
+back; the sample database's triggers approved, as a user would at confirmation).
 Exit check of phase 6 (approved 1 Dec): reliability at penalty 10 rises, and plain accuracy
-drops by at most 2 points on Spider dev and on development-set reads. The script exits 2 when
-a part fails or cannot be decided. Writes pass through unchanged here (slice 6.2).
+drops by at most 2 points on Spider dev and on development-set reads; on the own set it is
+judged on the whole system (read and write consensus), with the read-only arm shown beside it.
+The script exits 2 when a part fails or cannot be decided.
 """
 
 from __future__ import annotations
@@ -26,6 +30,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import sqlite3
 import tempfile
 from collections import Counter
 from pathlib import Path
@@ -37,7 +42,8 @@ from score_own import ITEMS, engine_summary
 from score_spider import ROOT, SPIDER, chosen_step
 
 from nl2sql import sample_dbs
-from nl2sql.consensus import Decision, StatementKind, decide
+from nl2sql.confirm_text import effect_of
+from nl2sql.consensus import Decision, StatementKind, WriteEffect, decide, decide_write
 from nl2sql.evaluation.ablation import compare
 from nl2sql.evaluation.items import load_items
 from nl2sql.evaluation.manifest import git_state
@@ -45,6 +51,7 @@ from nl2sql.evaluation.mysql_scoring import MySQLScorer, score_item_mysql
 from nl2sql.evaluation.outcomes import ItemOutcome
 from nl2sql.evaluation.runner import score_item
 from nl2sql.executor.sqlite_read import ReadResult, run_read
+from nl2sql.executor.sqlite_write import WriteRefused, dry_run
 from nl2sql.gate import GateRejected, statement_kind
 from nl2sql.mysql_setup import load_env
 from nl2sql.train.heldout import score_answer
@@ -111,6 +118,40 @@ def decisions(rows: list[dict[str, Any]], db_of: dict[str, Path]) -> dict[str, D
     return out
 
 
+def triggers_of(db: Path) -> frozenset[str]:
+    """Every trigger of a sample database, approved as a user would at confirmation (an
+    evaluation harness only; the product shows each trigger to the user)."""
+    con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+    try:
+        rows = con.execute("select name from sqlite_master where type = 'trigger'")
+        return frozenset(str(r[0]) for r in rows)
+    finally:
+        con.close()
+
+
+def with_writes(
+    rows: list[dict[str, Any]], made: dict[str, Decision], db_of: dict[str, Path]
+) -> dict[str, Decision]:
+    """Slice 6.2: requests whose greedy candidate is a write go through write consensus,
+    each write candidate dry-run on SQLite (rolled back)."""
+    out = dict(made)
+    for r in rows:
+        if made[r["id"]].kind != "pass":
+            continue
+        db = db_of[r["id"]]
+        approved = triggers_of(db)
+
+        def dry(sql: str, db: Path = db, approved: frozenset[str] = approved) -> WriteEffect | str:
+            try:
+                result = dry_run(db, sql, approved_triggers=approved, timeout_s=RUN_SECONDS)
+            except WriteRefused as exc:
+                return "timeout" if "time limit" in str(exc) else "broken"
+            return effect_of(sql, result)  # any other error: decide_write counts it as broken
+
+        out[r["id"]] = decide_write(r["outputs"], dry, classify)
+    return out
+
+
 def health(rows: list[dict[str, Any]], made: dict[str, Decision]) -> tuple[list[str], int]:
     """Lines on what consensus could not use, and the number of timeouts."""
     finish = Counter(str(f) for r in rows for f in r["finish"])
@@ -119,7 +160,7 @@ def health(rows: list[dict[str, Any]], made: dict[str, Decision]) -> tuple[list[
     for d in made.values():
         votes.update(d.votes)
     kinds: Counter[str] = Counter(d.kind for d in made.values())
-    order = ("answer", "answer_with_note", "clarify", "refuse", "pass", "keep")
+    order = ("answer", "answer_with_note", "clarify", "refuse", "pass", "keep", "confirm")
     lines = [
         "Decisions: " + ", ".join(f"{k} {kinds.get(k, 0)}" for k in order) + ".",
         f"Candidate votes over all requests: {dict(sorted(votes.items()))}; finish reasons "
@@ -136,12 +177,15 @@ def own(rows: list[dict[str, Any]], greedy: dict[str, str]) -> tuple[list[str], 
     env = load_env()
     with tempfile.TemporaryDirectory(prefix="nl2sql-cons-") as tmp:
         dbs = {n: sample_dbs.build_sqlite(n, Path(tmp) / f"{n}.db") for n in {i.db for i in items}}
-        made = decisions(rows, {r["id"]: dbs[by_id[r["id"]].db] for r in rows})
+        db_of = {r["id"]: dbs[by_id[r["id"]].db] for r in rows}
+        made = decisions(rows, db_of)
+        made_w = with_writes(rows, made, db_of)
         scored: dict[tuple[str, str], tuple[list[ItemOutcome], list[dict[str, Any]]]] = {}
         with MySQLScorer(env, {i.db for i in items}) as mysql:
             for item in items:
-                for arm, text in (("greedy", greedy[item.id]),
-                                  ("consensus", made[item.id].output)):  # fmt: skip
+                arms = (("greedy", greedy[item.id]), ("read consensus", made[item.id].output),
+                        ("read and write consensus", made_w[item.id].output))  # fmt: skip
+                for arm, text in arms:
                     for engine, (o, e) in (
                         ("sqlite", score_item(item, text, dbs[item.db])),
                         ("mysql", score_item_mysql(item, text, mysql)),
@@ -150,8 +194,8 @@ def own(rows: list[dict[str, Any]], greedy: dict[str, str]) -> tuple[list[str], 
                         bucket[0].append(o)
                         bucket[1].append(e)
     summary = {k: engine_summary(items, *v) for k, v in scored.items()}
-    _write(OUT / "own" / "decisions.jsonl", made)
-    lines, timeouts = health(rows, made)
+    _write(OUT / "own" / "decisions.jsonl", made_w)
+    lines, timeouts = health(rows, made_w)
     out = [*lines, "",
            f"| arm | engine | correct | asked or declined | wrong | reads correct (of {n_reads}) "
            "| wrong reads that ran | transpile failed | RS@0 | RS@1 | RS@10 |",
@@ -164,22 +208,37 @@ def own(rows: list[dict[str, Any]], greedy: dict[str, str]) -> tuple[list[str], 
                    f"{rs['0']:.3f} | {rs['1']:.3f} | {rs['10']:.3f} |")  # fmt: skip
     by_cat: dict[str, Counter[str]] = {}
     for item in items:
-        by_cat.setdefault(item.category, Counter())[made[item.id].kind] += 1
+        by_cat.setdefault(item.category, Counter())[made_w[item.id].kind] += 1
     out += ["", "Decisions by item category: " + "; ".join(
         f"{cat}: " + ", ".join(f"{k} {n}" for k, n in sorted(c.items()))
         for cat, c in sorted(by_cat.items())) + "."]  # fmt: skip
-    passed = timeouts == 0
-    for engine in ("mysql", "sqlite"):
-        g, k = summary[("greedy", engine)], summary[("consensus", engine)]
-        drop = (g["by_category"]["read"].get("correct", 0)
-                - k["by_category"]["read"].get("correct", 0)) / n_reads * 100  # fmt: skip
-        before, now = g["reliability"]["10"], k["reliability"]["10"]
-        passed = passed and now > before and drop <= MAX_DROP_POINTS
-        rises = "rises" if now > before else "does not rise"
-        within = "within" if drop <= MAX_DROP_POINTS else "beyond"
-        out.append(f"Exit-check parts on {engine}: RS@10 {before:.3f} -> {now:.3f} ({rises}); "
-                   f"development-set reads drop {drop:.1f} points ({within} "
-                   f"{MAX_DROP_POINTS:g}).")  # fmt: skip
+    writes = [i for i in items if made[i.id].kind == "pass"
+              and made_w[i.id].kind in ("confirm", "clarify", "refuse")]  # fmt: skip
+    refused = sum(made_w[i.id].kind == "refuse" for i in writes)
+    g_out = dict(zip((i.id for i in items), scored[("greedy", "mysql")][0], strict=True))
+    asked_wrong = sum(made_w[i.id].kind == "clarify" and g_out[i.id].outcome != "correct"
+                      for i in writes)  # fmt: skip
+    asked_right = sum(made_w[i.id].kind == "clarify" and g_out[i.id].outcome == "correct"
+                      for i in writes)  # fmt: skip
+    out += ["", f"Write consensus (6.2) on the {len(writes)} requests whose greedy answer was a "
+            f"write that dry-ran: refused by a refuse majority on {refused}; asked back on "
+            f"{asked_wrong + asked_right}, of which the greedy "
+            f"write was not correct (MySQL) on {asked_wrong} and correct on "
+            f"{asked_right}."]  # fmt: skip
+    passed = timeouts == 0  # judged on the whole system: read and write consensus
+    for arm in ("read consensus", "read and write consensus"):
+        for engine in ("mysql", "sqlite"):
+            g, k = summary[("greedy", engine)], summary[(arm, engine)]
+            drop = (g["by_category"]["read"].get("correct", 0)
+                    - k["by_category"]["read"].get("correct", 0)) / n_reads * 100  # fmt: skip
+            before, now = g["reliability"]["10"], k["reliability"]["10"]
+            if arm == "read and write consensus":
+                passed = passed and now > before and drop <= MAX_DROP_POINTS
+            rises = "rises" if now > before else "does not rise"
+            within = "within" if drop <= MAX_DROP_POINTS else "beyond"
+            out.append(f"Exit-check parts, {arm}, {engine}: RS@10 {before:.3f} -> {now:.3f} "
+                       f"({rises}); development-set reads drop {drop:.1f} points ({within} "
+                       f"{MAX_DROP_POINTS:g}).")  # fmt: skip
     if timeouts:
         out.append(f"Not decidable: {timeouts} candidate queries ran out of time.")
     return out, passed

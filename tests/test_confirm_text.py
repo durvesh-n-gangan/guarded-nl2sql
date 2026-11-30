@@ -227,3 +227,31 @@ def test_wide_inserted_rows_show_six_columns() -> None:
     assert (
         text == "This will add 1 row to t: (c0 = 0, c1 = 1, c2 = 2, c3 = 3, c4 = 4, c5 = 5, ...)."
     )
+
+
+def test_effects_of_statements_changing_the_same_rows_are_equal(tmp_path: Path) -> None:
+    from nl2sql.confirm_text import effect_of
+
+    db = build(
+        tmp_path / "e.sqlite",
+        ["create table t (id integer primary key, a integer)",
+         "insert into t (a) values (1), (1), (5)"],
+    )  # fmt: skip
+    one = "UPDATE t SET a = 2 WHERE a = 1"
+    two = "UPDATE t SET a = 2 WHERE id IN (1, 2)"
+    three = "UPDATE t SET a = 2"
+    e1, e2, e3 = (effect_of(s, dry_run(db, s)) for s in (one, two, three))
+    assert e1.key == e2.key
+    assert e1.key != e3.key
+    assert e1.sentence == "This will change a from 1 to 2 in 2 rows of t where a = 1."
+
+
+def test_different_schema_statements_never_share_a_group(tmp_path: Path) -> None:
+    from nl2sql.confirm_text import effect_of
+
+    db = build(tmp_path / "s.sqlite", ["create table t (id integer primary key)"])
+    a = "ALTER TABLE t ADD COLUMN a INTEGER"
+    b = "ALTER TABLE t ADD COLUMN b TEXT"
+    ea, eb = effect_of(a, dry_run(db, a)), effect_of(b, dry_run(db, b))
+    assert ea.key != eb.key
+    assert ea.statement == "ALTER TABLE t ADD COLUMN a INTEGER"

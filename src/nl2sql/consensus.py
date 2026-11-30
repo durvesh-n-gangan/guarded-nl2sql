@@ -42,9 +42,10 @@ from nl2sql.executor.sqlite_read import ReadRefused, ReadResult
 MAJORITY = 3  # of the usual 5 candidates
 MAX_GROUPS_ASKED = 3
 MAX_MODEL_TEXT = 300  # a clarify or refuse sentence from the model, passed on only if clean
+MAX_OPTION_CHARS = 400  # one option of a write question
 FALLBACK = {"clarify": "CLARIFY: Could you say more precisely what you need?",
             "refuse": "REFUSE: The database cannot answer this request."}  # fmt: skip
-Kind = Literal["answer", "answer_with_note", "clarify", "refuse", "pass", "keep"]
+Kind = Literal["answer", "answer_with_note", "clarify", "refuse", "pass", "keep", "confirm"]
 StatementKind = Literal["read", "write"] | None
 
 
@@ -55,6 +56,16 @@ class Decision:
     group_sizes: tuple[int, ...] = ()  # read groups, largest first
     note: str | None = None
     votes: dict[str, int] = field(default_factory=dict)
+    options: tuple[str, ...] = ()  # write questions: the statement behind each option, in order
+
+
+@dataclass(frozen=True)
+class WriteEffect:
+    """What a write candidate's dry run (always rolled back) would change."""
+
+    key: tuple[object, ...]  # equal for candidates that change exactly the same rows
+    sentence: str  # its confirmation text (nl2sql.confirm_text), one clean line
+    statement: str = ""  # the statement as rendered from its parse, comments removed
 
 
 def _canonical_rows(result: ReadResult) -> list[tuple[object, ...]]:
@@ -157,3 +168,83 @@ def decide(
         f"{readings}. Which did you mean?"
     )
     return Decision("clarify", question, sizes, votes=votes)
+
+
+def decide_write(
+    raws: Sequence[str],
+    dry: Callable[[str], WriteEffect | str],
+    classify: Callable[[str], StatementKind],
+) -> Decision:
+    """Write consensus (slice 6.2) for a request whose greedy candidate is a write.
+
+    ``dry`` dry-runs one statement and returns its effect, or "timeout" / "broken". Write
+    candidates are grouped by the rows they would change. One group goes to confirmation (kind
+    ``confirm``) with the group's earliest statement; several groups ask, showing each group's
+    confirmation sentence: writes never take a majority (PLAN §3 row 8). 3 or more clarify or
+    refuse candidates give that action. A greedy candidate that is not a write, or whose dry
+    run fails, is kept as it is (kind ``keep``), never replaced by another candidate, so a
+    ``confirm`` is always the greedy statement; sampled candidates can only add a question.
+    Options whose sentences read the same also show their statements. Known limit: a value
+    that differs between dry runs (the current time, random()) splits candidates that agree,
+    which asks needlessly but never writes."""
+    if not raws:
+        raise ValueError("at least one candidate is needed")
+    votes = dict.fromkeys(("dry_ran", "clarify", "refuse", "broken", "timeout", "read",
+                           "unclassified"), 0)  # fmt: skip
+    groups: dict[tuple[object, ...], list[tuple[int, str, WriteEffect]]] = {}
+    seen: dict[str, WriteEffect | str] = {}
+    first: dict[str, str] = {}
+    for i, raw in enumerate(raws):
+        try:
+            action = parse_action(raw)
+        except OutputContractError:
+            if i == 0:
+                return Decision("keep", raws[0], votes=votes)
+            votes["broken"] += 1
+            continue
+        if action.kind in ("clarify", "refuse"):
+            if i == 0:
+                return Decision("keep", raws[0], votes=votes)
+            votes[action.kind] += 1
+            first.setdefault(action.kind, _model_line(action.kind, action.text))
+            continue
+        kind = classify(action.text)
+        if kind != "write":
+            if i == 0:
+                return Decision("keep", raws[0], votes=votes)
+            votes["read" if kind == "read" else "unclassified"] += 1
+            continue
+        if action.text not in seen:
+            try:
+                seen[action.text] = dry(action.text)
+            except Exception:  # noqa: BLE001 - one odd candidate must not end the request
+                seen[action.text] = "broken"
+        effect = seen[action.text]
+        if isinstance(effect, str):
+            if i == 0:
+                return Decision("keep", raws[0], votes=votes)
+            votes[effect] += 1
+            continue
+        votes["dry_ran"] += 1
+        groups.setdefault(effect.key, []).append((i, action.text, effect))
+    if votes["clarify"] + votes["refuse"] >= MAJORITY:
+        chosen: Kind = "clarify" if votes["clarify"] >= votes["refuse"] else "refuse"
+        return Decision(chosen, first[chosen], votes=votes)
+    ordered = sorted(groups.values(), key=lambda g: (-len(g), g[0][0]))
+    sizes = tuple(len(g) for g in ordered)
+    if len(ordered) == 1:
+        return Decision("confirm", "SQL: " + ordered[0][0][1], sizes, votes=votes)
+    shown = ordered[:MAX_GROUPS_ASKED]
+    sentences = [g[0][2].sentence for g in shown]
+    if len(set(sentences)) < len(sentences):  # options that read the same: show the statements
+        sentences = [f"{text} (statement: {g[0][2].statement or 'not shown'})"
+                     for text, g in zip(sentences, shown, strict=True)]  # fmt: skip
+    capped = [t if len(t) <= MAX_OPTION_CHARS else t[: MAX_OPTION_CHARS - 3] + "..."
+              for t in sentences]  # fmt: skip
+    options = " ".join(f"({n}) {t}" for n, t in enumerate(capped, 1))
+    question = (
+        "CLARIFY: The request can be done in more than one way, with different changes: "
+        f"{options} Which did you mean?"
+    )
+    statements = tuple(g[0][1] for g in shown)
+    return Decision("clarify", question, sizes, votes=votes, options=statements)
