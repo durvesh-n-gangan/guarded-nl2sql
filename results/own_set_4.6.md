@@ -16,6 +16,7 @@
 | mlx-3b-r3 | 58 | 43 | 5 | 28 | 101 | 18 | 1.00 | 76.5 |
 | base-7b | 68 | 47 | 4 | 20 | 115 | 17 | 1.00 | 77.1 |
 | kaggle-7b | 59 | 48 | 3 | 27 | 107 | 22 | 1.00 | 80.3 |
+| kaggle-7b-r3 | 67 | 48 | 6 | 28 | 115 | 18 | 1.00 | 80.8 |
 
 ## Correct per category, sqlite
 
@@ -31,6 +32,7 @@
 | mlx-3b-r3 | 58 | 38 | 5 | 28 | 96 | 20 | 1.00 | 76.5 |
 | base-7b | 70 | 43 | 4 | 20 | 113 | 18 | 1.00 | 77.1 |
 | kaggle-7b | 60 | 45 | 3 | 27 | 105 | 23 | 1.00 | 80.3 |
+| kaggle-7b-r3 | 69 | 44 | 6 | 28 | 113 | 19 | 1.00 | 80.8 |
 
 ## Paired on MySQL: items gained / lost by fine-tuning (exact McNemar p)
 
@@ -44,6 +46,8 @@
 | mlx-3b-r2 -> mlx-3b-r3 | +10 / -2 (p=0.039) | +1 / -3 (p=0.625) | +1 / -2 (p=1.000) | +2 / -0 (p=0.500) |
 | mlx-1.5b-lr1e-04 -> mlx-1.5b-r3-lr1e-04 | +15 / -3 (p=0.008) | +2 / -3 (p=1.000) | +3 / -0 (p=0.250) | +2 / -0 (p=0.500) |
 | base-7b -> kaggle-7b | +5 / -14 (p=0.064) | +1 / -0 (p=1.000) | +1 / -2 (p=1.000) | +7 / -0 (p=0.016) |
+| base-7b -> kaggle-7b-r3 | +4 / -5 (p=1.000) | +1 / -0 (p=1.000) | +3 / -1 (p=0.625) | +8 / -0 (p=0.008) |
+| kaggle-7b -> kaggle-7b-r3 | +12 / -4 (p=0.077) | +0 / -0 (p=1.000) | +3 / -0 (p=0.250) | +1 / -0 (p=1.000) |
 
 ## Inputs
 
@@ -59,5 +63,6 @@
 | mlx-3b-r3 | 436 | 4a9054edbf36 | 73dd80dc7e12 | 2bc470db5 | cd7418f96697 |
 | base-7b | 0 | 4a9054edbf36 | none | 8d96023be | add37b142b23 |
 | kaggle-7b | 426 | 4a9054edbf36 | d6a09bed618b | 8d96023be | 5b0e80be682b |
+| kaggle-7b-r3 | 436 | 4a9054edbf36 | 3dca0e3b9cb0 | fb8f1f89c | b17416e78844 |
 
 Versions: {'mlx': '0.32.4', 'mlx-lm': '0.32.2', 'transformers': '5.23.0', 'sqlglot': '30.31.0', 'python': '3.12.13', 'sqlite': '3.53.1', 'mysql': '26.7.0'}. Leak check: 7194 training and validation examples, 0 leaks. Spider dev EX is from runs/spider_dev (this project's executor, not the official evaluator).
