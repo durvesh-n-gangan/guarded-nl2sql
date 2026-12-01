@@ -132,7 +132,8 @@ class MysqlBackend:
 
     def __init__(self, env: dict[str, str], database: str) -> None:
         self.env, self.database = env, database
-        self.identity = f"mysql:{database}"
+        host = env.get("MYSQL_HOST", "localhost")
+        self.identity = f"mysql:{host}:{env.get('MYSQL_PORT', '')}:{database}"
         self._tables: tuple[Table, ...] | None = None  # the last schema read, for effect()
 
     def _mysql(self, sql: str) -> str:
