@@ -37,11 +37,13 @@ from score_spider import ROOT, SPIDER, TUNED, chosen_step
 from nl2sql import sample_dbs
 from nl2sql.evaluation.items import load_items
 from nl2sql.evaluation.manifest import git_state
+from nl2sql.evaluation.sealed_check import load_quietly
 from nl2sql.train.prompt import PROMPT_VERSION, SYSTEM_PROMPT, build_prompt
 from nl2sql.train.spider_eval import load_spider_dev
 
 OUT = REPO / "runs" / "candidates"
 OWN_ITEMS = REPO / "eval" / "items" / "own_v1.jsonl"
+SEALED_ITEMS = REPO / "eval" / "items" / "sealed_v1.jsonl"
 N = 5
 TEMP = 0.7
 TOP_P = 0.95
@@ -54,12 +56,25 @@ CODE = ("scripts/sample_candidates.py", "scripts/score_heldout.py", "src/nl2sql/
         "src/nl2sql/data/context.py")  # fmt: skip
 
 
-def seed(item_id: str, k: int) -> int:
-    return int.from_bytes(hashlib.sha256(f"{item_id}:{k}".encode()).digest()[:4], "big")
+def seed(item_id: str, k: int, seed_run: int = 0) -> int:
+    """Seed of candidate ``k``; seed run 0 is the phase 6 formula, later runs differ."""
+    text = f"{item_id}:{k}" if seed_run == 0 else f"{item_id}:{k}:{seed_run}"
+    return int.from_bytes(hashlib.sha256(text.encode()).digest()[:4], "big")
 
 
 def prompts(items: str, tmp: Path) -> tuple[list[tuple[str, list[dict[str, str]]]], str]:
     """(id, messages) per request, and the sha256 of the items file."""
+    if items == "sealed":  # messages name ids and counts only, never item text
+        loaded, error = load_quietly(SEALED_ITEMS)
+        if loaded is None:
+            raise SystemExit(f"sealed items: load failed at {error}")
+        dbs = {n: sample_dbs.build_sqlite(n, tmp / f"{n}.db") for n in {i.db for i in loaded}}
+        out = []
+        for item in loaded:
+            system, user = build_prompt(dbs[item.db], item.question)
+            out.append((item.id, [{"role": "system", "content": system},
+                                  {"role": "user", "content": user}]))  # fmt: skip
+        return out, sha256(SEALED_ITEMS)
     if items == "own":
         own = load_items(OWN_ITEMS)
         dbs = {n: sample_dbs.build_sqlite(n, tmp / f"{n}.db") for n in {i.db for i in own}}
@@ -116,7 +131,13 @@ def _resume(rows_path: Path) -> set[str]:
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--items", choices=["own", "spider"], required=True)
+    parser.add_argument("--items", choices=["own", "spider", "sealed"], required=True)
+    parser.add_argument(
+        "--seed-run",
+        type=int,
+        default=0,
+        help="0: the phase 6 seeds; 1, 2: further runs (PLAN §7 three runs)",
+    )
     parser.add_argument("--run", choices=TUNED, default="kaggle-7b-r3")
     parser.add_argument("--limit", type=int, help="smoke test: first N requests")
     args = parser.parse_args()
@@ -140,20 +161,26 @@ def main() -> int:
         "adapter_sha256": None if weights is None else sha256(weights),
         "prompt_version": PROMPT_VERSION, "context": "full (prompt-v2 as trained)",
         "system_prompt_sha256": hashlib.sha256(SYSTEM_PROMPT.encode()).hexdigest(),
-        "sampling": SAMPLING, "code_commit": commit, "code_dirty": dirty,
+        "sampling": SAMPLING, "seed_run": args.seed_run, "code_commit": commit,
+        "code_dirty": dirty,
         "code_files": {f: sha256(REPO / f) for f in CODE},
         "versions": {p: version(p) for p in ("mlx", "mlx-lm", "transformers")}
         | {"python": platform.python_version()},
     }  # fmt: skip
-    out = OUT / ("smoke" if args.limit else "") / args.items / run
+    if args.items == "sealed" and args.limit:
+        raise SystemExit("the sealed set is sampled whole: no --limit")
+    runs_dir = args.items if args.seed_run == 0 else f"{args.items}/seed-{args.seed_run}"
+    out = OUT / ("smoke" if args.limit else "") / runs_dir / run
     out.mkdir(parents=True, exist_ok=True)
     record, rows_path = out / f"step-{step}.json", out / f"step-{step}.jsonl"
     done: set[str] = set()
     sessions = [{"code_commit": commit, "started": time.strftime("%Y-%m-%d %H:%M:%S")}]
     if record.exists():
         old = json.loads(record.read_text())
-        same = ("code_commit", "code_dirty")
-        if any(old["inputs"].get(k) != v for k, v in inputs.items() if k not in same):
+        same = ("code_commit", "code_dirty", "seed_run")
+        if any(old["inputs"].get(k) != v for k, v in inputs.items() if k not in same) or (
+            old["inputs"].get("seed_run", 0) != args.seed_run
+        ):
             raise SystemExit(f"{record}: written with other inputs; move it away to resample")
         if old.get("complete"):
             print(f"{args.items} {run}: already sampled")
@@ -171,7 +198,7 @@ def main() -> int:
             if item_id in done:
                 continue
             t0 = time.time()
-            seeds = [None] + [seed(item_id, k) for k in range(1, N)]
+            seeds = [None] + [seed(item_id, k, args.seed_run) for k in range(1, N)]
             outs = [answer(model, tokenizer, messages, 0.0 if k == 0 else TEMP,
                            1.0 if k == 0 else TOP_P, s)
                     for k, s in enumerate(seeds)]  # fmt: skip
