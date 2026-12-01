@@ -114,6 +114,10 @@ class Candidate:
     def as_fk(self) -> tuple[str, str, str]:
         return (self.column, self.ref_table, self.ref_column)
 
+    def as_text(self) -> str:
+        """The candidate as the user is asked about it (names from the schema reader)."""
+        return f"{self.table}.{self.column} = {self.ref_table}.{self.ref_column}"
+
     def key(self) -> tuple[str, str, str, str]:
         """Case-folded identity, for comparing with stored decisions and declared keys."""
         return (self.table.lower(), self.column.lower(),

@@ -30,9 +30,10 @@ from __future__ import annotations
 
 import sqlite3
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import Any
 
 from nl2sql.data.fk_infer import affinity
 from nl2sql.data.schema_text import (
@@ -101,41 +102,81 @@ class ValueIndex:
     ) -> ValueIndex:
         """``tables`` as ``schema_text.read_schema`` gave them for ``db_path``. Text and
         untyped columns are read; only values stored as text are kept."""
+        con = _open(db_path)
+        try:
+            return cls._build(
+                tables,
+                lambda t, c, left: _distinct(con, t, c, left),
+                query_seconds=query_seconds,
+                total_seconds=total_seconds,
+            )
+        finally:
+            con.close()
+
+    @classmethod
+    def from_mysql(
+        cls,
+        con: Any,
+        database: str,
+        tables: Sequence[Table],
+        *,
+        query_seconds: float = VALUE_QUERY_SECONDS,
+        total_seconds: float = TOTAL_SECONDS,
+    ) -> ValueIndex:
+        """``tables`` as ``context.read_schema_mysql`` gave them, read through ``con``: give it
+        the read-tier account, so the index holds only values that tier may read (a column it
+        may not select is counted as not read). Values are compared on exact bytes, as SQLite
+        compares text. Ends with a rollback."""
+        try:
+            return cls._build(
+                tables,
+                lambda t, c, left: _distinct_mysql(con, database, t, c, left),
+                query_seconds=query_seconds,
+                total_seconds=total_seconds,
+            )
+        finally:
+            con.rollback()
+
+    @classmethod
+    def _build(
+        cls,
+        tables: Sequence[Table],
+        distinct: Callable[[str, str, float], list[str]],
+        *,
+        query_seconds: float,
+        total_seconds: float,
+    ) -> ValueIndex:
         deadline = time.monotonic() + total_seconds
         entries: dict[str, list[Match]] = {}
         seen: set[tuple[str, str, str]] = set()  # (table, column, folded): one spelling each
         skipped = capped = not_read = read = kept = 0
-        con = _open(db_path)
-        try:
-            for t in tables:
-                for c in t.columns:
-                    if affinity(c.type) not in ("text", "blob"):
+        for t in tables:
+            for c in t.columns:
+                if affinity(c.type) not in ("text", "blob"):
+                    continue
+                if read >= MAX_COLUMNS or kept >= MAX_TOTAL_VALUES:
+                    not_read += 1
+                    continue
+                left = min(query_seconds, deadline - time.monotonic())
+                rows = distinct(t.name, c.name, left) if left > 0 else _TIMED_OUT
+                if rows is _TIMED_OUT:
+                    skipped += 1
+                    continue
+                if rows is _TOO_BIG:
+                    not_read += 1
+                    continue
+                read += 1
+                if len(rows) > MAX_PER_COLUMN:
+                    capped += 1
+                for value in rows[:MAX_PER_COLUMN]:
+                    key = _fold(value)
+                    if not (safe_value(value) and key and _informative(key)):
                         continue
-                    if read >= MAX_COLUMNS or kept >= MAX_TOTAL_VALUES:
-                        not_read += 1
+                    if (t.name, c.name, key) in seen:  # "Foo" and "foo": the first only
                         continue
-                    left = min(query_seconds, deadline - time.monotonic())
-                    rows = _distinct(con, t.name, c.name, left) if left > 0 else _TIMED_OUT
-                    if rows is _TIMED_OUT:
-                        skipped += 1
-                        continue
-                    if rows is _TOO_BIG:
-                        not_read += 1
-                        continue
-                    read += 1
-                    if len(rows) > MAX_PER_COLUMN:
-                        capped += 1
-                    for value in rows[:MAX_PER_COLUMN]:
-                        key = _fold(value)
-                        if not (safe_value(value) and key and _informative(key)):
-                            continue
-                        if (t.name, c.name, key) in seen:  # "Foo" and "foo": the first only
-                            continue
-                        seen.add((t.name, c.name, key))
-                        entries.setdefault(key, []).append(Match(t.name, c.name, value))
-                        kept += 1
-        finally:
-            con.close()
+                    seen.add((t.name, c.name, key))
+                    entries.setdefault(key, []).append(Match(t.name, c.name, value))
+                    kept += 1
         return cls(entries, skipped, capped, not_read)
 
     def match(self, question: str) -> list[Match]:
@@ -189,6 +230,33 @@ def _distinct(con: sqlite3.Connection, table: str, column: str, seconds: float) 
         raise
     finally:
         con.set_progress_handler(None, 0)
+    return [str(r[0]) for r in rows]
+
+
+def _distinct_mysql(con: Any, database: str, table: str, column: str, seconds: float) -> list[str]:
+    """As ``_distinct``, on MySQL: exact-byte distinct text values in sort order; a column the
+    account may not read, or a value too large, gives ``_TOO_BIG`` (not read)."""
+    import pymysql  # type: ignore[import-untyped]
+
+    from nl2sql.data.context import MYSQL_TIMEOUT_ERRORS, mysql_ident
+
+    col = mysql_ident(column)
+    value = f"convert({col} using utf8mb4) collate utf8mb4_bin"
+    sql = (
+        f"select /*+ MAX_EXECUTION_TIME({max(1, int(seconds * 1000))}) */ distinct {value} "  # noqa: S608
+        f"from {mysql_ident(database)}.{mysql_ident(table)} where {col} is not null "
+        f"and char_length({col}) <= {MAX_VALUE_CHARS} order by 1 limit {MAX_PER_COLUMN + 1}"
+    )
+    try:
+        with con.cursor() as cur:
+            cur.execute(sql)
+            rows = cur.fetchall()
+    except pymysql.err.OperationalError as exc:
+        if exc.args and exc.args[0] in MYSQL_TIMEOUT_ERRORS:
+            return _TIMED_OUT
+        if exc.args and exc.args[0] in (1142, 1143):  # this account may not read it
+            return _TOO_BIG
+        raise
     return [str(r[0]) for r in rows]
 
 

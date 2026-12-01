@@ -303,7 +303,13 @@ def _check_layer(
         con = _open_readonly(copy)
         statements = _DATA_AND_SCHEMA_WRITES
     try:
+        has_index = (
+            con.execute("select 1 from sqlite_master where type = 'index' limit 1").fetchone()
+            is not None
+        )
         for template in statements:
+            if template == "reindex" and not has_index:
+                continue  # nothing to rebuild: SQLite runs it without asking the authorizer
             sql = template.format(**fill)
             if authorizer_only:
                 denied = _install_read_policy(con, policy)

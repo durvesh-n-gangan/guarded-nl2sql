@@ -224,6 +224,17 @@ def test_the_self_test_passes_for_the_real_read_path(shop: Path) -> None:
     assert shop.read_bytes() == before  # it runs on a throwaway copy
 
 
+def test_the_self_test_passes_on_a_database_without_any_index(tmp_path: Path) -> None:
+    # REINDEX on a database with no index changes nothing and never reaches the authorizer,
+    # so it is not probed there (phase 7: the startup self-test refused such databases)
+    db = tmp_path / "plain.sqlite"
+    con = sqlite3.connect(db)
+    con.execute("create table t (id integer primary key, a text)")
+    con.commit()
+    con.close()
+    self_test(db)
+
+
 def test_the_self_test_fails_if_the_authorizer_lets_writes_through(
     shop: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
