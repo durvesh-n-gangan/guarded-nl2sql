@@ -1,0 +1,35 @@
+<!doctype html><html><head><meta charset="utf-8"><title>nl2sql</title>
+<meta name="nl2sql-token" content="__NL2SQL_TOKEN__">
+<style>body{font-family:system-ui;max-width:52rem;margin:2rem auto}pre{background:#f4f4f4;
+padding:.5rem;white-space:pre-wrap}table{border-collapse:collapse}td,th{border:1px solid #ccc;
+padding:.2rem .5rem}</style></head><body><h1>Ask the database</h1>
+<form id="f"><input id="q" size="60" autofocus> <button>Ask</button></form><div id="out"></div>
+<script nonce="__NL2SQL_NONCE__">
+const T=document.querySelector('meta[name=nl2sql-token]').content;
+const H={'Content-Type':'application/json','X-NL2SQL-Token':T};
+const out=document.getElementById('out');
+function el(t,x){const e=document.createElement(t);e.textContent=x;return e;}
+async function post(p,b){try{const r=await fetch(p,{method:'POST',headers:H,body:JSON.stringify(b||{})});
+let j={};try{j=await r.json();}catch(e){}
+if(!r.ok&&typeof j.detail!=='string')j.detail='request failed ('+r.status+')';return [r.status,j];}
+catch(e){return [0,{detail:'no answer from the server'}];}}
+function show(a){out.replaceChildren();
+ if(a.sql)out.append(el('pre','SQL: '+a.sql));
+ if(a.kind==='answer'){const t=document.createElement('table');const h=t.insertRow();
+  a.columns.forEach(c=>h.append(el('th',c)));
+  a.rows.forEach(r=>{const tr=t.insertRow();r.forEach(v=>tr.append(el('td',v===null?'NULL':String(v))));});
+  out.append(t);a.warnings.forEach(w=>out.append(el('p','Note: '+w)));}
+ else if(a.kind==='confirm'){out.append(el('p',a.text));
+  const b=el('button',a.typed_confirmation?'Confirm (type the table name)':'Apply this change');
+  b.onclick=async()=>{b.disabled=true;n.disabled=true;const typed=a.typed_confirmation?prompt('Type the table name '+a.typed_confirmation):null;
+   const [s,r]=await post('/api/confirm',{write_id:a.write_id,typed});out.append(el('p',s===200?'Done.':'Refused: '+r.detail));};
+  const n=el('button','Cancel');n.onclick=async()=>{b.disabled=true;n.disabled=true;await post('/api/decline',{write_id:a.write_id});out.append(el('p','Cancelled.'));};
+  out.append(b,n);}
+ else out.append(el('p',(a.kind==='clarify'?'Question back: ':a.kind==='refuse'?'Cannot answer: ':'Refused: ')+a.text));
+ a.pending_keys.forEach(k=>{const p=el('p','Use '+k+' to join these tables? ');
+  ['yes','no'].forEach(v=>{const b=el('button',v);b.onclick=async()=>{const [s]=await post('/api/key',{key:k,confirmed:v==='yes'});p.append(el('span',s===200?' noted':' not saved'));p.querySelectorAll('button').forEach(x=>x.disabled=true);};p.append(b);});
+  out.append(p);});}
+document.getElementById('f').onsubmit=async e=>{e.preventDefault();
+ const [s,a]=await post('/api/ask',{question:document.getElementById('q').value});
+ if(s===200)show(a);else{out.replaceChildren(el('p','Error: '+a.detail));}};
+</script></body></html>
