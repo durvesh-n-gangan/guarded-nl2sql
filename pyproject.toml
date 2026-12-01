@@ -17,6 +17,10 @@ dependencies = [
     "mlx-lm>=0.32.2",
 ]
 
+[project.scripts]
+nl2sql = "nl2sql.cli:main"
+nl2sql-web = "nl2sql.web:main"
+
 [dependency-groups]
 dev = [
     "pytest",
