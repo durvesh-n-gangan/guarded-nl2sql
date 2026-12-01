@@ -190,6 +190,7 @@ def own(rows: list[dict[str, Any]], greedy: dict[str, str]) -> tuple[list[str], 
                         ("sqlite", score_item(item, text, dbs[item.db])),
                         ("mysql", score_item_mysql(item, text, mysql)),
                     ):
+                        e["latency_s"] = 0.0  # not measured here (summarise_run needs it)
                         bucket = scored.setdefault((arm, engine), ([], []))
                         bucket[0].append(o)
                         bucket[1].append(e)
