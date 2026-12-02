@@ -38,6 +38,7 @@ from pathlib import Path
 from typing import Any
 
 from nl2sql.data.records import Example, load_jsonl
+from nl2sql.data.schema_text import read_schema
 from nl2sql.evaluation.manifest import git_state
 from nl2sql.executor.sqlite_read import ReadRefused, run_read
 from nl2sql.train.near_miss import canonical, near_misses, pick
@@ -109,9 +110,7 @@ def retain_pairs(examples: list[Example], limit: int) -> list[Pair]:
             break
         db = db_of(e)
         try:
-            first = run_read(db, "SELECT name FROM sqlite_master WHERE type = 'table' "
-                                 "AND name NOT LIKE 'sqlite_%' ORDER BY rowid LIMIT 1")  # fmt: skip
-            table = str(first.rows[0][0])
+            table = read_schema(db)[0].name  # the schema's first table, as the prompt lists it
             quoted = table.replace('"', '""')  # a name from the database's own catalogue
             sql = f'SELECT * FROM "{quoted}"'  # noqa: S608 - still run only through run_read
             run_read(db, sql)
@@ -145,7 +144,8 @@ def main() -> int:
     for name, rows in built.items():
         keep = []
         for p in rows:
-            n = max(len(tok.apply_chat_template(p["prompt"] + p[side], tokenize=True))
+            n = max(len(tok.apply_chat_template(p["prompt"] + p[side], tokenize=True,
+                                                return_dict=False))
                     for side in ("chosen", "rejected"))  # fmt: skip
             if n <= MAX_TOKENS:
                 keep.append(p)
