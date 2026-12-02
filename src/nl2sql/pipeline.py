@@ -227,13 +227,15 @@ class MysqlBackend:
             key: tuple[object, ...] = (preview.schema_changes, lost, shape)
             text = confirmation_text(mysql, [], schema_changes=preview.schema_changes,
                                      rows_lost=preview.rows_lost, dialect="mysql")  # fmt: skip
+            # never "changes nothing": the MySQL schema comparison is too coarse to tell (an index
+            # swapped for another on one table shows no schema change), so fail closed (9.2)
             return WriteEffect(key, text, mysql)
         tables = self._tables if self._tables is not None else self.tables()
         columns = {t.name: tuple(c.name for c in t.columns) for t in tables}
         changes = from_mysql(preview, columns)
         rows = tuple(sorted(repr((c.table, c.op, c.old, c.new)) for c in preview.changes))
         text = confirmation_text(mysql, changes, indirect=preview.cascade_tables, dialect="mysql")
-        return WriteEffect((rows,), text, mysql)
+        return WriteEffect((rows,), text, mysql, changes_nothing=not rows)
 
     def summary(self, preview: Any) -> dict[str, Any]:
         changes = getattr(preview, "changes", ())

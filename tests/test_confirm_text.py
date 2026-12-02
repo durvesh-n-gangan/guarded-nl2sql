@@ -255,3 +255,54 @@ def test_different_schema_statements_never_share_a_group(tmp_path: Path) -> None
     ea, eb = effect_of(a, dry_run(db, a)), effect_of(b, dry_run(db, b))
     assert ea.key != eb.key
     assert ea.statement == "ALTER TABLE t ADD COLUMN a INTEGER"
+
+
+def test_schema_statements_differing_only_in_index_name_or_if_not_exists_share_a_group(
+    tmp_path: Path,
+) -> None:
+    """Slice 9.2: the schema key ignores the index name and IF [NOT] EXISTS; the table and
+    columns still tell statements apart."""
+    from nl2sql.confirm_text import effect_of
+
+    db = build(tmp_path / "i.sqlite", ["create table t (id integer primary key, a int, b int)"])
+    one = "CREATE INDEX idx_t_a ON t (a)"
+    two = "CREATE INDEX IF NOT EXISTS t_a_index ON t(a)"
+    other = "CREATE INDEX idx_t_b ON t (b)"
+    e1, e2, e3 = (effect_of(s, dry_run(db, s)) for s in (one, two, other))
+    assert e1.key == e2.key
+    assert e1.key != e3.key
+    assert e1.statement == "CREATE INDEX idx_t_a ON t(a)"  # the shown statement keeps its name
+    t1 = "CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT)"
+    t2 = "CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, body TEXT)"
+    assert effect_of(t1, dry_run(db, t1)).key == effect_of(t2, dry_run(db, t2)).key
+
+
+def test_an_effect_that_changes_nothing_says_so(tmp_path: Path) -> None:
+    from nl2sql.confirm_text import effect_of
+
+    db = build(tmp_path / "n.sqlite", ["create table t (id integer primary key, a int)",
+                                       "insert into t (a) values (1)"])  # fmt: skip
+    none = "UPDATE t SET a = 2 WHERE id = 99"
+    some = "UPDATE t SET a = 2 WHERE id = 1"
+    assert effect_of(none, dry_run(db, none)).changes_nothing
+    assert not effect_of(some, dry_run(db, some)).changes_nothing
+    index = "CREATE INDEX i ON t (a)"
+    assert not effect_of(index, dry_run(db, index)).changes_nothing
+
+
+def test_schema_keys_keep_what_changes_the_effect(tmp_path: Path) -> None:
+    """Slice 9.2 review: only the created index's name and IF [NOT] EXISTS are ignored."""
+    from nl2sql.confirm_text import effect_of
+
+    db = build(tmp_path / "k.sqlite", ["create table t (id integer primary key, a int, b int)",
+                                       "create index ia on t (a)", "create index ib on t (b)",
+                                       "create table gone (id int)"])  # fmt: skip
+
+    def key(sql: str) -> object:
+        return effect_of(sql, dry_run(db, sql)).key
+
+    assert key("DROP INDEX ia") != key("DROP INDEX ib")
+    assert key("CREATE UNIQUE INDEX u ON t (id, a)") != key("CREATE INDEX u ON t (id, a)")
+    assert key("CREATE INDEX p ON t (a) WHERE a > 1") != key("CREATE INDEX p ON t (a)")
+    assert key("DROP TABLE IF EXISTS gone") == key("DROP TABLE gone")
+    # CREATE TABLE IF NOT EXISTS on an existing table is refused by the gate: no effect to key

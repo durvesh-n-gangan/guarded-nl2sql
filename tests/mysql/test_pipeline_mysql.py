@@ -50,3 +50,31 @@ def _city(as_tier: Connect, database: str) -> str:
     with con.cursor() as cur:
         cur.execute("select city from customers where id = 1")
         return str(cur.fetchone()[0])
+
+
+def test_a_sampled_candidate_that_changes_nothing_does_not_ask_on_mysql(
+    tmp_path: Path, env: dict[str, str], mysql_db: Callable[[str], str]
+) -> None:
+    """Slice 9.2: the MySQL backend marks an effect that changes nothing, so a sampled no-op
+    no longer turns an agreed write into a question."""
+    database = mysql_db("shop")
+    move = "Move customer 1 to Porto"
+    real = "SQL: UPDATE customers SET city = 'Porto' WHERE id = 1"
+    noop = "SQL: UPDATE customers SET city = 'Porto' WHERE id = -1"
+    backend = MysqlBackend(env, database)
+    pipe = Pipeline(backend, Scripted({move: [real, real, noop, real, real]}), tmp_path / "s")
+    assert pipe.ask(move).kind == "confirm"
+    sql = noop.removeprefix("SQL: ")
+    assert backend.effect(sql, backend.dry(sql)).changes_nothing
+    sql = real.removeprefix("SQL: ")
+    assert not backend.effect(sql, backend.dry(sql)).changes_nothing
+
+
+def test_a_mysql_schema_preview_is_never_called_a_no_op(
+    env: dict[str, str], mysql_db: Callable[[str], str]
+) -> None:
+    """Slice 9.2 review: the MySQL schema comparison is too coarse to say "nothing", so a
+    schema candidate is always grouped (fail closed)."""
+    backend = MysqlBackend(env, mysql_db("shop"))
+    sql = "CREATE INDEX ix_city ON customers (city)"
+    assert not backend.effect(sql, backend.dry(sql)).changes_nothing

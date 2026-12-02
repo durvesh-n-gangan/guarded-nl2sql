@@ -8,6 +8,9 @@ EFFECTS = {
     "UPDATE t SET a = 2 WHERE id IN (1)": WriteEffect(("U", 1), "same rows, other text"),
     "UPDATE t SET a = 2": WriteEffect(("U", 1, 2, 3), "This will change a in 3 rows of t."),
     "DELETE FROM t WHERE id = 1": WriteEffect(("D", 1), "This will delete 1 row from t."),
+    "UPDATE t SET a = 2 WHERE id = 99": WriteEffect(
+        ("U",), "This will change nothing.", changes_nothing=True
+    ),
 }
 
 
@@ -125,3 +128,36 @@ def test_long_options_are_cut() -> None:
     d = decide_write(["SQL: UPDATE a", "SQL: UPDATE b"], lambda s: long[s], classify)
     assert d.output.count("...") == 2
     assert len(d.output) < 1000
+
+
+def test_a_sampled_candidate_that_changes_nothing_is_left_out_and_counted() -> None:
+    """Slice 9.2: a sampled no-op does not split the group (it asked needlessly before)."""
+    d = go("SQL: UPDATE t SET a = 2 WHERE id = 1", "SQL: UPDATE t SET a = 2 WHERE id = 99",
+           "SQL: UPDATE t SET a = 2 WHERE id = 1")  # fmt: skip
+    assert d.kind == "confirm"
+    assert d.group_sizes == (2,)
+    assert d.votes["no_change"] == 1
+
+
+def test_a_greedy_candidate_that_changes_nothing_is_still_grouped() -> None:
+    alone = go("SQL: UPDATE t SET a = 2 WHERE id = 99", "SQL: UPDATE t SET a = 2 WHERE id = 99")
+    assert alone.kind == "confirm"
+    assert alone.output == "SQL: UPDATE t SET a = 2 WHERE id = 99"
+    against = go("SQL: UPDATE t SET a = 2 WHERE id = 99", "SQL: UPDATE t SET a = 2 WHERE id = 1")
+    assert against.kind == "clarify"
+    assert against.group_sizes == (1, 1)
+
+
+def test_many_no_ops_still_ask() -> None:
+    """Slice 9.2 review: no-ops are dropped only while the largest group outnumbers them."""
+    real, noop = "SQL: UPDATE t SET a = 2 WHERE id = 1", "SQL: UPDATE t SET a = 2 WHERE id = 99"
+    d = go(real, noop, noop, noop, noop)
+    assert d.kind == "clarify"
+    assert d.group_sizes == (4, 1)
+    assert d.votes["no_change"] == 4
+    assert go(real, real, noop, noop).kind == "clarify"  # 2 no-ops against a group of 2
+    assert go(real, real, real, noop, noop).kind == "confirm"  # outnumbered: dropped
+    mixed = go(real, noop, "SQL: UPDATE t SET a = 2", real)
+    assert mixed.kind == "clarify"
+    assert mixed.votes["no_change"] == 1
+    assert mixed.group_sizes == (2, 1)

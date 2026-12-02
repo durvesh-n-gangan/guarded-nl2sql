@@ -228,13 +228,28 @@ def confirmation_text(
     return text
 
 
+def _schema_key(tree: exp.Expr) -> str:
+    """The statement as write consensus compares schema changes (slice 9.2): the new index's
+    name and IF [NOT] EXISTS do not tell two statements apart; tables and columns do. A
+    dropped index keeps its name, since dropping another index is another change."""
+    t = tree.copy()
+    for node in list(t.find_all(exp.Create, exp.Drop)):
+        if node.args.get("exists"):
+            node.set("exists", False)
+        if (isinstance(node, exp.Create) and str(node.args.get("kind", "")).upper() == "INDEX"
+                and isinstance(node.this, exp.Index) and node.this.args.get("this")):  # fmt: skip
+            node.this.set("this", exp.to_identifier("_index"))
+    return t.sql(dialect="sqlite", comments=False)
+
+
 def effect_of(sql: str, result: DryRunResult) -> WriteEffect:
     """A SQLite dry run as write consensus compares it (slice 6.2): the exact rows changed
     (values as the executor's exact "type:HEX" forms, so 1 and 1.0 or 'a' and 'A' differ),
     schema changes and rows lost or created; and the sentence the user would approve. The
     dry run describes schema changes coarsely ("table t changed"), so a schema change also
-    keys on its statement as rendered from the parse: two different schema statements never
-    share a group (fail-closed: they ask)."""
+    keys on its statement as rendered from the parse, without the index name and IF [NOT]
+    EXISTS (slice 9.2): two schema statements that differ otherwise never share a group
+    (fail-closed: they ask)."""
     rows = sorted(
         repr((c.table, c.op, c.old_exact or c.old, c.new_exact or c.new)) for c in result.changes
     )
@@ -246,11 +261,12 @@ def effect_of(sql: str, result: DryRunResult) -> WriteEffect:
         tuple(sorted(result.schema_changes)),
         tuple(sorted(result.rows_lost.items())),
         tuple(sorted(result.rows_created.items())),
-        rendered if result.schema_changes else None,
+        (_schema_key(tree) if tree is not None else sql) if result.schema_changes else None,
     )
+    nothing = not (rows or result.schema_changes or result.rows_lost or result.rows_created)
     sentence = confirmation_text(
         sql, from_sqlite(result), schema_changes=result.schema_changes,
         rows_lost=result.rows_lost, rows_created=result.rows_created,
         indirect=result.cascade_tables, triggers=result.triggers,
     )  # fmt: skip
-    return WriteEffect(key, sentence, statement)
+    return WriteEffect(key, sentence, statement, changes_nothing=nothing)

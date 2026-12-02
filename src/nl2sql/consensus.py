@@ -66,6 +66,7 @@ class WriteEffect:
     key: tuple[object, ...]  # equal for candidates that change exactly the same rows
     sentence: str  # its confirmation text (nl2sql.confirm_text), one clean line
     statement: str = ""  # the statement as rendered from its parse, comments removed
+    changes_nothing: bool = False  # no rows and no schema would change (slice 9.2)
 
 
 def _canonical_rows(result: ReadResult) -> list[tuple[object, ...]]:
@@ -184,14 +185,21 @@ def decide_write(
     refuse candidates give that action. A greedy candidate that is not a write, or whose dry
     run fails, is kept as it is (kind ``keep``), never replaced by another candidate, so a
     ``confirm`` is always the greedy statement; sampled candidates can only add a question.
-    Options whose sentences read the same also show their statements. Known limit: a value
+    Options whose sentences read the same also show their statements. A sampled candidate
+    whose dry run changes nothing is counted (``no_change``) but forms no group while it is
+    outnumbered by the largest group, so a stray no-op cannot split candidates that agree; when
+    there are at least as many no-ops as the largest group they form a group and the user is
+    asked (slice 9.2). When the greedy candidate itself changes nothing, every candidate is
+    grouped as before. Known limit: a value
     that differs between dry runs (the current time, random()) splits candidates that agree,
     which asks needlessly but never writes."""
     if not raws:
         raise ValueError("at least one candidate is needed")
     votes = dict.fromkeys(("dry_ran", "clarify", "refuse", "broken", "timeout", "read",
-                           "unclassified"), 0)  # fmt: skip
+                           "unclassified", "no_change"), 0)  # fmt: skip
     groups: dict[tuple[object, ...], list[tuple[int, str, WriteEffect]]] = {}
+    no_ops: list[tuple[int, str, WriteEffect]] = []
+    greedy_nothing = False
     seen: dict[str, WriteEffect | str] = {}
     first: dict[str, str] = {}
     for i, raw in enumerate(raws):
@@ -226,10 +234,18 @@ def decide_write(
             votes[effect] += 1
             continue
         votes["dry_ran"] += 1
+        if i == 0:
+            greedy_nothing = effect.changes_nothing
+        elif effect.changes_nothing and not greedy_nothing:
+            votes["no_change"] += 1
+            no_ops.append((i, action.text, effect))
+            continue
         groups.setdefault(effect.key, []).append((i, action.text, effect))
     if votes["clarify"] + votes["refuse"] >= MAJORITY:
         chosen: Kind = "clarify" if votes["clarify"] >= votes["refuse"] else "refuse"
         return Decision(chosen, first[chosen], votes=votes)
+    if no_ops and len(no_ops) >= max(len(g) for g in groups.values()):
+        groups[("no_change",)] = no_ops  # as many "nothing" as the largest group: still ask
     ordered = sorted(groups.values(), key=lambda g: (-len(g), g[0][0]))
     sizes = tuple(len(g) for g in ordered)
     if len(ordered) == 1:
