@@ -44,8 +44,17 @@ from nl2sql.train.spider_eval import lenient_sql, load_spider_dev, split_runnabl
 ROOT = REPO / "data"
 SPIDER = "raw/spider/spider_data"
 OUT = REPO / "runs" / "spider_dev"
-TUNED = ("kaggle-7b", "mlx-3b", "mlx-1.5b-lr1e-04", "kaggle-1.5b", "mlx-3b-r2",
-         "mlx-3b-r3", "mlx-1.5b-r3-lr1e-04", "kaggle-7b-r3")  # mlx-1.5b (2e-4) is broken
+TUNED = (
+    "kaggle-7b",
+    "mlx-3b",
+    "mlx-1.5b-lr1e-04",
+    "kaggle-1.5b",
+    "mlx-3b-r2",
+    "mlx-3b-r3",
+    "mlx-1.5b-r3-lr1e-04",
+    "kaggle-7b-r3",
+    "kaggle-7b-r3-dpo",
+)  # mlx-1.5b (2e-4) is broken; -dpo: slice 9.3
 SKIP_KEYS = ("base_files", "adapter_sha256", "dev_json_sha256", "spider_db_sha256",
              "questions", "generation", "code_files", "versions", "context",
              "prompts_sha256")  # fmt: skip
@@ -73,8 +82,11 @@ def main() -> int:
     parser.add_argument("--limit", type=int, help="smoke test: first N questions")
     parser.add_argument("--context", choices=list(CONFIGS), default="full",
                         help="prompt context configuration (phase 5 ablations)")  # fmt: skip
-    parser.add_argument("--constrained", action="store_true",
-                        help="schema-constrained decoding (slice 9.4), into constrained/")
+    parser.add_argument(
+        "--constrained",
+        action="store_true",
+        help="schema-constrained decoding (slice 9.4), into constrained/",
+    )
     args = parser.parse_args()
     run = args.run
     dev = ROOT / SPIDER / "dev.json"
@@ -129,7 +141,8 @@ def main() -> int:
         out = out / "constrained"
         inputs["decoding"] = "schema-constrained (nl2sql.constrained, slice 9.4)"
         inputs["code_files"]["src/nl2sql/constrained.py"] = sha256(
-            REPO / "src" / "nl2sql" / "constrained.py")
+            REPO / "src" / "nl2sql" / "constrained.py"
+        )
     record = out / f"step-{step}.json"
     if record.exists():
         old = json.loads(record.read_text())
