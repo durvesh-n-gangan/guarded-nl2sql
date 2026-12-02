@@ -212,3 +212,17 @@ def test_a_destructive_change_applies_with_the_right_name_only(shop: Path, tmp_p
         "/api/confirm", json={"write_id": reply["write_id"], "typed": "orders"}, headers=h
     )
     assert ok.status_code == 200
+
+
+def test_api_handlers_run_on_the_server_thread_not_a_worker_thread(
+    shop: Path, tmp_path: Path
+) -> None:
+    # MLX generates only on the thread that loaded the model; FastAPI runs plain `def`
+    # handlers in a worker thread, so they must be coroutines (found when trying it, 3 Dec)
+    import inspect
+
+    pipe = Pipeline(SqliteBackend(shop), Scripted({}), tmp_path / "state")
+    app, _ = create_app(pipe)
+    handlers = {r.path: r.endpoint for r in app.routes if r.path.startswith("/api")}  # type: ignore[attr-defined]
+    assert handlers
+    assert all(inspect.iscoroutinefunction(h) for h in handlers.values())

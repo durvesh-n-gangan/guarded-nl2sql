@@ -8,7 +8,9 @@ the random token created at start and written into the served page, and a Host h
 applied only through ``/api/confirm`` with its id (and the typed table name for a destructive
 change); the sentence shown is built by code. Every response forbids framing (against
 clickjacking of the Apply button), caching and referrers, and the page runs only its own
-nonce-marked script. One lock serialises the pipeline, so a double click cannot race.
+nonce-marked script. The API handlers are async, so they run on the server's main thread,
+where the model was loaded (MLX generates only on that thread; a worker thread failed with
+"no Stream in current thread"), one request at a time; a lock also guards the pipeline.
 
 Threat model: one user on this machine. Any local process that can connect to the port can
 read the page and its token; on a shared machine, do not run the web page.
@@ -108,7 +110,7 @@ def create_app(pipe: Pipeline) -> tuple[FastAPI, str]:
         )
 
     @app.post("/api/ask")
-    def ask(body: Ask, request: Request) -> dict[str, Any]:
+    async def ask(body: Ask, request: Request) -> dict[str, Any]:
         guard(request)
         with lock:
             answer = pipe.ask(body.question)
@@ -117,7 +119,7 @@ def create_app(pipe: Pipeline) -> tuple[FastAPI, str]:
         return _json(answer)
 
     @app.post("/api/confirm")
-    def confirm(body: Confirm, request: Request) -> dict[str, Any]:
+    async def confirm(body: Confirm, request: Request) -> dict[str, Any]:
         guard(request)
         try:
             with lock:
@@ -131,7 +133,7 @@ def create_app(pipe: Pipeline) -> tuple[FastAPI, str]:
         return {"done": True}
 
     @app.post("/api/decline")
-    def decline(body: Decline, request: Request) -> dict[str, Any]:
+    async def decline(body: Decline, request: Request) -> dict[str, Any]:
         guard(request)
         try:
             with lock:
@@ -141,7 +143,7 @@ def create_app(pipe: Pipeline) -> tuple[FastAPI, str]:
         return {"done": True}
 
     @app.post("/api/undo")
-    def undo(request: Request) -> dict[str, Any]:
+    async def undo(request: Request) -> dict[str, Any]:
         guard(request)
         try:
             with lock:
@@ -153,7 +155,7 @@ def create_app(pipe: Pipeline) -> tuple[FastAPI, str]:
         return {"done": True}
 
     @app.post("/api/key")
-    def key(body: Key, request: Request) -> dict[str, Any]:
+    async def key(body: Key, request: Request) -> dict[str, Any]:
         guard(request)
         candidate = last_keys.get(body.key)
         if candidate is None:
