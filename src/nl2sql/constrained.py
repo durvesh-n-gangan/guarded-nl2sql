@@ -5,7 +5,9 @@ become a valid answer line:
 - before the action is known, the text must be a prefix of ``SQL:``, ``CLARIFY:`` or
   ``REFUSE:``, so asking back and refusing stay available (PLAN §6: one team found that forcing
   valid SQL raised wrong answers because the model could no longer decline);
-- after ``CLARIFY:`` or ``REFUSE:`` anything goes;
+- after ``CLARIFY:`` or ``REFUSE:`` anything goes, and so does a CREATE or ALTER statement,
+  which introduces new names (slice 9.4 v1 constrained these too and lost 5 development
+  writes: new index and column names were forced into quotes or mangled);
 - after ``SQL:`` every word outside quotes must be a SQL keyword or function, a table or column
   name of the prompt's schema, or an alias the query itself introduces (after AS, or right after
   a table name that follows FROM, JOIN or a comma); a word followed by a dot is a qualifier (an
@@ -62,7 +64,10 @@ class SqlConstraint:
             return True
         if not t.startswith("SQL:"):
             return any(a.startswith(t) for a in ACTIONS)
-        return self._sql_ok(t[4:])
+        body = t[4:]
+        if re.match(r"\s*(create|alter)\s", body, re.IGNORECASE):
+            return True  # schema statements name new things; the gate and dry run judge them
+        return self._sql_ok(body)
 
     def _sql_ok(self, body: str) -> bool:
         aliases: set[str] = set()

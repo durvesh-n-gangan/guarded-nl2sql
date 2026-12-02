@@ -59,3 +59,13 @@ def test_the_constraint_for_a_database_knows_its_names(tmp_path: object) -> None
     c = for_database(db)
     assert c.ok("SQL: SELECT kind FROM pets WHERE pet_id = 1")
     assert not c.ok("SQL: SELECT colour FROM pets")
+
+
+def test_schema_statements_may_name_new_things() -> None:
+    """Slice 9.4 v1 lost 5 development writes: CREATE and ALTER introduce new names (an index,
+    a column), so they are not constrained; the gate and the dry run still judge them."""
+    assert C.ok("SQL: CREATE INDEX idx_customers_city ON customers (city)")
+    assert C.ok("SQL: ALTER TABLE orders RENAME COLUMN total TO amount_total")
+    assert C.ok("SQL: CREATE TABLE rooms (id INTEGER PRIMARY KEY, label TEXT)")
+    assert C.ok("SQL: alter table customers add column phone text")
+    assert not C.ok("SQL: UPDATE clients SET name = 'x'")  # other writes stay constrained
