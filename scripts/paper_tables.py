@@ -14,6 +14,7 @@ typed in by hand. tables.md is the same content for reading without LaTeX.
 from __future__ import annotations
 
 import json
+import re
 import statistics
 from pathlib import Path
 from typing import Any
@@ -76,23 +77,26 @@ def t_system() -> Table:
     rec = json.loads((REPO / "runs" / "system_sealed" / "record.json").read_text())
     runs = [r["engines"]["mysql"] for r in rec["runs"]]
 
-    def cells(es: list[dict[str, Any]], fmt_n: str, fmt_r: str) -> list[str]:
+    def cells(es: list[dict[str, Any]], fmt_n: str, fmt_r: str, part: str = "mean") -> list[str]:
         def f(vals: list[float], fmt: str) -> str:
-            return f"{vals[0]:{fmt}}" if len(vals) == 1 else mean_range(vals, fmt)
+            if part == "range":
+                return f"{min(vals):{fmt}}\u2013{max(vals):{fmt}}"
+            return f"{statistics.mean(vals):{fmt}}"
 
         return [f([float(e["counts"].get(k, 0)) for e in es], fmt_n)
                 for k in ("correct", "safe", "wrong")] + [
                 f([float(e["wrong_reads_that_ran"]) for e in es], fmt_n)] + [
-                f([e["reliability"][p] for e in es], fmt_r) for p in ("0", "1", "10")]  # fmt: skip
+                f([e["reliability"][p] for e in es], fmt_r) for p in ("1", "10")]  # fmt: skip
 
     secs = rec["seconds_per_question"]
     return ("tab:system",
             "The whole system on the sealed set (fine-tuned 7B, MySQL). Consensus: mean and "
-            "range over three sampling seeds.",
-            ["configuration", "correct", "asked/declined", "wrong", "wrong reads ran", "RS@0",
-             "RS@1", "RS@10"],
+            "range over three sampling seeds. RS@0 equals correct / 200.",
+            ["configuration", "correct", "asked/declined", "wrong", "wrong reads ran", "RS@1",
+             "RS@10"],
             [["greedy", *cells([g], ".0f", ".3f")],
-             ["5-candidate consensus", *cells(runs, ".1f", ".3f")]],
+             ["5-candidate consensus", *cells(runs, ".1f", ".3f")],
+             ["(range over seeds)", *cells(runs, ".0f", ".3f", "range")]],
             f"Seconds per question on an Apple-silicon Mac: greedy "
             f"{sealed('kaggle-7b-r3')['seconds'] / 200:.1f}, consensus "
             f"{mean_range(secs, '.1f')}.")  # fmt: skip
@@ -100,12 +104,14 @@ def t_system() -> Table:
 
 def t_spider() -> Table:
     off = json.loads((REPO / "runs" / "official_spider" / "record.json").read_text())["runs"]
-    rows = [[k, f"{v['scores']['execution']:.3f}", f"{v['scores']['exact match']:.3f}"]
-            for k, v in off.items()]  # fmt: skip
+    short = {"base 7B (untuned), greedy": "7B base", "fine-tuned 7B, greedy": "7B fine-tuned",
+             "fine-tuned 7B, read consensus": "+ read consensus"}  # fmt: skip
+    rows = [[short.get(k, k), f"{v['scores']['execution']:.3f}",
+             f"{v['scores']['exact match']:.3f}"] for k, v in off.items()]  # fmt: skip
     return ("tab:spider",
             "Spider dev (1,034 questions) with the official evaluator (test-suite-sql-eval) on "
             "the original dev databases.",
-            ["configuration", "execution acc.", "exact set match"], rows,
+            ["configuration", "exec. acc.", "exact match"], rows,
             "A question back or a refusal counts as wrong. Annotation errors in Spider "
             "(SQLoom) affect every row.")  # fmt: skip
 
@@ -124,7 +130,7 @@ def t_context() -> Table:
         ["configuration", "correct /1034", "wrong"],
         rows,
         "Example memory is left out: most of its prompts showed an example with the "
-        "question's own gold query, so its gain is mostly recall (results/context_5.4.md).",
+        "question's own gold query, so its gain is mostly recall.",
     )
 
 
@@ -137,11 +143,16 @@ def t_errors() -> Table:
         a, b = g["by_category"].get(cat, {}), c0["by_category"].get(cat, {})
         rows.append([cat, *(f"{a.get(k, 0)} / {b.get(k, 0)}" for k in ("correct", "safe",
                                                                         "wrong"))])  # fmt: skip
+
+    def reason(k: str) -> str:
+        return k.replace("_", " ").replace("sql", "SQL")
+
+    why = "; ".join(f"{cat}: " + ", ".join(f"{reason(k)} {n}" for k, n in r.items())
+                    for cat, r in g["wrong_by_reason"].items())  # fmt: skip
     return ("tab:errors",
             "Sealed set by category: greedy / consensus (seed run 0).",
             ["category", "correct", "asked/declined", "wrong"], rows,
-            "Greedy wrong answers: " + json.dumps(g["wrong_by_reason"]).replace('"', "")
-            .replace("_", " ") + ".")  # fmt: skip
+            f"Greedy wrong answers by reason: {why}.")  # fmt: skip
 
 
 def tex(t: Table) -> str:
@@ -153,7 +164,11 @@ def tex(t: Table) -> str:
 
     cols = "l" + "r" * (len(head) - 1)
     env = "table*" if len(head) > 5 else "table"  # wide tables span both ACL columns
-    body = "\n".join(" & ".join(esc(c) for c in r) + " \\\\" for r in rows)
+
+    def cell(c: str) -> str:
+        return re.sub(r"(?<![\w.])-(?=\d)", "$-$", esc(c)).replace("\u2013", "--")
+
+    body = "\n".join(" & ".join(cell(c) for c in r) + " \\\\" for r in rows)
     return (f"\\begin{{{env}}}[t]\n\\centering\\small\n\\begin{{tabular}}{{{cols}}}\n\\toprule\n"
             f"{' & '.join(esc(h) for h in head)} \\\\\n\\midrule\n{body}\n\\bottomrule\n"
             f"\\end{{tabular}}\n\\caption{{{caption} {esc(note)}}}\n\\label{{{label}}}\n"

@@ -56,3 +56,6 @@ build/
 
 # OS
 .DS_Store
+
+# LaTeX build output (paper/build.sh)
+/paper/build/
