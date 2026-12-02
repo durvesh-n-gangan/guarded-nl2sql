@@ -201,7 +201,7 @@ The total is about 8,000 (6,802 after the data checks of phase 3). (Changed 19 N
 - **AirLLM is not used:** it is inference-only and measured at seconds per word even for an 8B model.
 - **Retry is not a fix:** in one study 68% of failed queries ran after one retry but only 44% returned the right rows. Error-feedback retries are counted as two rates, runs and right.
 - **Stretch goals, in order of expected value:**
-  1. Contrastive pairs: for each training example add a minimally wrong variant (wrong join, missing filter) verified by execution to give a different result, following SQLoom's idea in simplified form.
+  1. Contrastive pairs: for each training example add a minimally wrong variant (wrong join, missing filter) verified by execution to give a different result, following SQLoom's idea in simplified form. Changed 3 Dec with the user's agreement (phase 9): the pairs are used in a preference-training (DPO) step after supervised fine-tuning, since supervised fine-tuning alone cannot learn from a wrong output; SQLoom's own set-contrastive objective is not reimplemented.
   2. Execution-reward fine-tuning (Arctic's simple reward: 1 correct, 0.1 runs, 0 otherwise).
   3. Grammar-constrained decoding so only valid SQL over real table and column names can be produced. The grammar must keep the `CLARIFY:` and `REFUSE:` outputs available: one team found that forcing valid output raised wrong answers from 41 to 59 because the model could no longer decline. Keep it only if the wrong-answer count does not rise.
 
@@ -267,6 +267,7 @@ Evaluation and safety come before training, so every later step is measured and 
 | 6 Consensus and clarification | Candidate grouping for reads and writes, filter-coverage and fan-out checks, deterministic explanations | Reliability score improves; no drop in plain accuracy beyond a few points |
 | 7 Interface and packaging | Command-line tool, then a small web page; GGUF model published; one-command install | A new user can install and run it offline |
 | 8 Final evaluation and report | Full test set, three runs, ablations, error analysis by category | Report written with every number reproducible from a script |
+| 9 Paper experiments (added 3 Dec at the user's request: "start doing it and complete all till from 9.1 to 9.5") | 9.1 rough paper draft for the user to rewrite; 9.2 write-consensus fixes (ignore index names, drop no-change candidates); 9.3 contrastive pairs (stretch goal 1, §6) as a short preference-training (DPO) step on the 7B adapter, pairs verified by execution, run by the user on Kaggle; 9.4 grammar-constrained decoding (stretch goal 3) keeping clarify and refuse; 9.5 paper tables and draft updated with every result | Each new configuration tuned on the development set and scored on the sealed set once; every attempt reported, kept or not |
 
 **Minimum version if time is short:** phases 0 to 4 plus the read path of phase 5. That already gives a fine-tuned local model, a safe executor for all statement types, and a measured comparison. It does not include phase 6, so the candidate-comparison step for writes (claim 2 in section 10) would not be delivered; the dry run, diff and code-built confirmation text (claims 1 and 3) are part of phase 2 and would be.
 
