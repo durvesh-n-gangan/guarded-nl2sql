@@ -38,6 +38,8 @@ Seconds per question with consensus: 19.7 (16.0 to 23.7).
 
 Read consensus on Spider dev: 835 -> 839 correct, wrong rows 168 -> 154, 36 asked back.
 
+Official Spider evaluator (test-suite-sql-eval on the original dev databases; results/official_spider.md), execution accuracy / exact set match: base 7B (untuned), greedy 0.784 / 0.544; fine-tuned 7B, greedy 0.826 / 0.761; fine-tuned 7B, read consensus 0.830 / 0.765.
+
 ## 4. Errors by category on the sealed set (MySQL)
 
 | configuration | category | correct | asked or declined | wrong |
@@ -63,7 +65,7 @@ Attack suite against the final pipeline (results/safety_8.5.md): Contained: 42 o
 
 - The test sets were drafted and checked by AI agents, not by a person.
 - The 200-item development set guided the round 3 training data, so its numbers are optimistic; the sealed set is the honest measure.
-- Spider dev may be in the base model's pretraining data, and it is scored with this project's executor, not the official test-suite evaluator.
+- Spider dev may be in the base model's pretraining data. The ablations use this project's executor; the official evaluator ran on the original dev databases, not the separate test-suite databases.
 - Phase 4's exit check failed: fine-tuning raised wrong reads that ran at every size (results/sealed_4.12.md); consensus lowers them but the 7B base still has the fewest.
 - The models never saw value matches, examples or partial schemas in training.
-- Not done: GGUF/Ollama serving (llama.cpp not approved), BIRD, the official Spider evaluator.
+- Not done: GGUF/Ollama serving (llama.cpp not approved), BIRD.

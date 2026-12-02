@@ -89,7 +89,12 @@ def main() -> int:
     sp6 = json.loads((REPO / "runs" / "consensus" / "spider" / "summary.json").read_text())
     out += ["", f"Read consensus on Spider dev: {sp6['greedy_correct']} -> "
             f"{sp6['consensus_correct']} correct, wrong rows {sp6['greedy_wrong_rows']} -> "
-            f"{sp6['consensus_wrong_rows']}, {sp6['asked']} asked back.", "",
+            f"{sp6['consensus_wrong_rows']}, {sp6['asked']} asked back.", ""]  # fmt: skip
+    official = json.loads((REPO / "runs" / "official_spider" / "record.json").read_text())
+    scores = "; ".join(f"{k} {v['scores']['execution']:.3f} / {v['scores']['exact match']:.3f}"
+                       for k, v in official["runs"].items())  # fmt: skip
+    out += ["Official Spider evaluator (test-suite-sql-eval on the original dev databases; "
+            f"results/official_spider.md), execution accuracy / exact set match: {scores}.", "",
             "## 4. Errors by category on the sealed set (MySQL)", "",
             "| configuration | category | correct | asked or declined | wrong |",
             "|---|---|---|---|---|"]  # fmt: skip
@@ -114,14 +119,14 @@ def main() -> int:
             "- The test sets were drafted and checked by AI agents, not by a person.",
             "- The 200-item development set guided the round 3 training data, so its numbers "
             "are optimistic; the sealed set is the honest measure.",
-            "- Spider dev may be in the base model's pretraining data, and it is scored with "
-            "this project's executor, not the official test-suite evaluator.",
+            "- Spider dev may be in the base model's pretraining data. The ablations use this "
+            "project's executor; the official evaluator ran on the original dev databases, not "
+            "the separate test-suite databases.",
             "- Phase 4's exit check failed: fine-tuning raised wrong reads that ran at every "
             "size (results/sealed_4.12.md); consensus lowers them but the 7B base still has the "
             "fewest.",
             "- The models never saw value matches, examples or partial schemas in training.",
-            "- Not done: GGUF/Ollama serving (llama.cpp not approved), BIRD, the official "
-            "Spider evaluator."]  # fmt: skip
+            "- Not done: GGUF/Ollama serving (llama.cpp not approved), BIRD."]  # fmt: skip
     RESULT.write_text("\n".join(out) + "\n")
     print("\n".join(out))
     return 0

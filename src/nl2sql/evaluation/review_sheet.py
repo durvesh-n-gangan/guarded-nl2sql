@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import sys
 import tempfile
+from collections.abc import Sequence
 from pathlib import Path
 
 from nl2sql import sample_dbs
@@ -78,8 +79,14 @@ def _item(item: TestItem, db: Path) -> list[str]:
     return lines
 
 
-def render(items_path: Path) -> str:
+def render(items_path: Path, ids: Sequence[str] | None = None, intro: str = "") -> str:
+    """The sheet for every item, or for the items named in ``ids`` in that order."""
     items = load_items(items_path)
+    if ids is not None:
+        by_id = {i.id: i for i in items}
+        if missing := [x for x in ids if x not in by_id]:
+            raise ValueError(f"{len(missing)} id(s) not in {items_path.name}")
+        items = [by_id[x] for x in ids]
     done = sum(i.verified_by_user for i in items)
     agent = sum(i.agent_reviewed for i in items)
     out = [
@@ -89,6 +96,7 @@ def render(items_path: Path) -> str:
         "Check the question, the gold query and its result; "
         "tick the box or write the change you want.",
         "",
+        *([intro, ""] if intro else []),
         "For writes, an updated row shows as one row removed (old values) and one added (new "
         "values).",
         "",

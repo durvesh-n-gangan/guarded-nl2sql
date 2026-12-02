@@ -3,6 +3,8 @@
 import json
 from pathlib import Path
 
+import pytest
+
 from nl2sql.evaluation.review_sheet import render
 
 ITEMS = [
@@ -38,3 +40,20 @@ def test_the_sheet_shows_question_gold_result_and_a_checkbox(tmp_path: Path) -> 
     assert "- [x] correct as written" in sheet  # already verified
     assert "1 of 3 verified by the user, 1 by the review agent" in sheet
     assert "- [x] passed the review agent" in sheet
+
+
+def test_a_sheet_for_chosen_items_keeps_their_order(tmp_path: Path) -> None:
+    path = tmp_path / "items.jsonl"
+    path.write_text("".join(json.dumps(i) + "\n" for i in ITEMS), encoding="utf-8")
+    sheet = render(path, ["shop-u-001", "shop-r-001"], intro="Picked with seed 7.")
+    assert "shop-w-003" not in sheet
+    assert sheet.index("## shop-u-001") < sheet.index("## shop-r-001")
+    assert "Picked with seed 7." in sheet
+    assert "1 of 2 verified by the user" in sheet
+
+
+def test_an_unknown_id_is_refused_without_quoting_items(tmp_path: Path) -> None:
+    path = tmp_path / "items.jsonl"
+    path.write_text("".join(json.dumps(i) + "\n" for i in ITEMS), encoding="utf-8")
+    with pytest.raises(ValueError, match=r"^1 id\(s\) not in items\.jsonl$"):
+        render(path, ["nope"])
