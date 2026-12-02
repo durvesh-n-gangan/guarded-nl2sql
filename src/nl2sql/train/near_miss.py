@@ -92,6 +92,29 @@ def _set(node: exp.Expr, key: str, value: object) -> None:
     node.set(key, value)
 
 
+def _flip_order(node: exp.Expr) -> None:
+    """Flip the direction and keep SQLite's default NULL placement for the new direction, so
+    the rendered text gains no NULLS clause or ASC keyword (formatting cues gold queries lack)."""
+    desc = not node.args.get("desc")
+    node.set("desc", True if desc else None)  # ascending is written without ASC, as gold is
+    node.set("nulls_first", not desc)
+
+
+def canonical(db: Path, gold: str, *, timeout_s: float = 5.0) -> str | None:
+    """The gold read rendered as its near misses are, so a pair differs in meaning and not in
+    formatting; None unless the rendering runs and returns the gold query's result."""
+    root = _parse(gold)
+    if root is None:
+        return None
+    text = _render(root)
+    try:
+        same = result_key(run_read(db, text, timeout_s=timeout_s)) == result_key(
+            run_read(db, gold, timeout_s=timeout_s))  # fmt: skip
+    except ReadRefused:
+        return None
+    return text if same else None
+
+
 def mutations(sql: str) -> list[Mutation]:
     """Every one-step change of a plain SELECT, in a fixed order; [] for anything else."""
     root = _parse(sql)
@@ -108,12 +131,30 @@ def mutations(sql: str) -> list[Mutation]:
         out += [("distinct", s) for s in _one_change(
             root, lambda n: n is not None and isinstance(n, exp.Select),
             lambda n: _set(n, "distinct", None))]  # fmt: skip
-    else:
+    elif _first(root, lambda n: isinstance(n, exp.Count) and isinstance(n.this, exp.Distinct)):
         out += [("distinct", s) for s in _one_change(
             root, lambda n: isinstance(n, exp.Count) and isinstance(n.this, exp.Distinct),
             lambda n: exp.Count(this=n.this.expressions[0].copy()))]  # fmt: skip
+    else:  # the other direction: DISTINCT added where the gold has none (slice 9.3 review)
+        out += [("distinct", s) for s in _one_change(
+            root, lambda n: isinstance(n, exp.Select),
+            lambda n: _set(n, "distinct", exp.Distinct()))]  # fmt: skip
     out += [("aggregate", s) for s in _one_change(
         root, lambda n: type(n) in _SWAP_AGG, lambda n: _SWAP_AGG[type(n)](n))]  # fmt: skip
+
+    def in_where(n: exp.Expr) -> bool:
+        return n.find_ancestor(exp.Where) is not None
+
+    def swap_logic(n: exp.Expr) -> exp.Expr:
+        new = exp.Or if isinstance(n, exp.And) else exp.And
+        return new(this=n.this.copy(), expression=n.expression.copy())
+
+    out += [("and_or", s) for s in _one_change(
+        root, lambda n: isinstance(n, (exp.And, exp.Or)) and in_where(n), swap_logic)]  # fmt: skip
+    out += [("not_equal", s) for s in _one_change(
+        root, lambda n: isinstance(n, exp.EQ) and in_where(n)
+        and isinstance(n.expression, exp.Literal),
+        lambda n: exp.NEQ(this=n.this.copy(), expression=n.expression.copy()))]  # fmt: skip
 
     def flip(n: exp.Expr) -> exp.Expr:
         return _SWAP_CMP[type(n)](this=n.this.copy(), expression=n.expression.copy())
@@ -122,7 +163,7 @@ def mutations(sql: str) -> list[Mutation]:
     if root.args.get("limit") is not None:
         out += [("order", s) for s in _one_change(
             root, lambda n: isinstance(n, exp.Ordered),
-            lambda n: _set(n, "desc", not n.args.get("desc")))]  # fmt: skip
+            _flip_order)]  # fmt: skip
     return [(k, s) for k, s in out if s != _render(root)]
 
 
@@ -142,3 +183,19 @@ def near_misses(db: Path, gold: str, *, timeout_s: float = 5.0) -> list[Mutation
         if got != want:
             kept.append((kind, sql))
     return kept
+
+
+def pick(
+    kept: list[Mutation], used: dict[str, int], capped: dict[str, int], seed: str
+) -> Mutation | None:
+    """One near miss for an example: among kinds not at their cap (``capped``: kind -> most
+    allowed), the least used so far, ties broken by a per-example seed; None if every kind
+    available is at its cap. Keeps one plentiful kind from crowding out the others."""
+    import random
+
+    open_ = [(k, s) for k, s in kept if used.get(k, 0) < capped.get(k, len(kept) + 10**9)]
+    if not open_:
+        return None
+    least = min(used.get(k, 0) for k, _ in open_)
+    rng = random.Random(seed)  # noqa: S311 - reproducible, not a secret
+    return rng.choice([(k, s) for k, s in open_ if used.get(k, 0) == least])

@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from nl2sql.train.near_miss import mutations, near_misses
+from nl2sql.train.near_miss import canonical, mutations, near_misses
 
 from ..data.conftest import build
 
@@ -66,3 +66,44 @@ def test_a_statement_that_is_not_a_plain_read_gives_nothing(db: Path) -> None:
     assert mutations("DELETE FROM customers WHERE id = 1") == []
     assert mutations("not sql at all (") == []
     assert near_misses(db, "SELECT nope FROM missing") == []
+
+
+def test_a_flipped_sort_gains_no_nulls_clause() -> None:
+    out = dict(mutations("SELECT name FROM customers ORDER BY id DESC LIMIT 1"))
+    assert out["order"] == "SELECT name FROM customers ORDER BY id LIMIT 1"
+    out = dict(mutations("SELECT name FROM customers ORDER BY id LIMIT 1"))
+    assert out["order"] == "SELECT name FROM customers ORDER BY id DESC LIMIT 1"
+
+
+def test_the_gold_is_rendered_like_its_near_misses_and_checked(db: Path) -> None:
+    assert canonical(db, "SELECT max(total) FROM orders") == "SELECT MAX(total) FROM orders"
+    assert canonical(db, "SELECT nope FROM missing") is None
+    assert canonical(db, "DELETE FROM orders") is None
+
+
+def test_mutations_also_go_the_other_way() -> None:
+    """Slice 9.3 review: not only removals (which teach "longer wins")."""
+    out = dict(mutations("SELECT name FROM customers WHERE city = 'Leeds' AND id > 1"))
+    assert out["and_or"] == "SELECT name FROM customers WHERE city = 'Leeds' OR id > 1"
+    assert out["not_equal"] == "SELECT name FROM customers WHERE city <> 'Leeds' AND id > 1"
+    added = dict(mutations("SELECT city FROM customers"))
+    assert added["distinct"] == "SELECT DISTINCT city FROM customers"
+    assert "and_or" in dict(mutations("SELECT name FROM customers WHERE id = 1 OR id = 2"))
+
+
+def test_a_join_condition_is_not_turned_into_not_equal() -> None:
+    sql = "SELECT c.name FROM customers AS c JOIN orders AS o ON o.customer_id = c.id"
+    assert "not_equal" not in dict(mutations(sql))
+
+
+def test_pick_prefers_the_least_used_kind_and_respects_caps() -> None:
+    from nl2sql.train.near_miss import pick
+
+    kept = [("drop_condition", "a"), ("order", "b")]
+    assert pick(kept, {"drop_condition": 0, "order": 3}, {}, "x") == ("drop_condition", "a")
+    assert pick(kept, {"drop_condition": 0, "order": 3}, {"drop_condition": 0}, "x") == (
+        "order", "b")  # fmt: skip
+    assert (
+        pick([("drop_condition", "a")], {"drop_condition": 5}, {"drop_condition": 5}, "x") is None
+    )
+    assert pick(kept, {}, {}, "s") == pick(kept, {}, {}, "s")  # the seed makes it repeatable
