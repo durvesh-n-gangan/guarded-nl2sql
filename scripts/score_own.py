@@ -60,6 +60,7 @@ from score_heldout import (
 from score_spider import TUNED, chosen_step
 
 from nl2sql import sample_dbs
+from nl2sql.constrained import for_database
 from nl2sql.evaluation.items import TestItem, load_items
 from nl2sql.evaluation.manifest import git_state
 from nl2sql.evaluation.mysql_scoring import (
@@ -241,6 +242,9 @@ def main() -> int:
     parser.add_argument("--gold", action="store_true",
                         help="with --items sealed: score gold as the answer (dry run)")
     parser.add_argument("--limit", type=int, help="smoke test: first N items")
+    parser.add_argument("--constrained", action="store_true",
+                        help="schema-constrained decoding (slice 9.4), into constrained/; the "
+                        "sealed set is scored once in this configuration too")  # fmt: skip
     parser.add_argument("--repeat", action="store_true",
                         help="score again into runs/own/repeat/<run>, to check that greedy "
                         "answers repeat (compare answers_sha256)")  # fmt: skip
@@ -309,6 +313,10 @@ def main() -> int:
         | {"python": platform.python_version(), "sqlite": sqlite3.sqlite_version,
            "mysql": mysql_version(env)},
     }  # fmt: skip
+    if args.constrained:
+        inputs["decoding"] = "schema-constrained (nl2sql.constrained, slice 9.4)"
+        inputs["code_files"]["src/nl2sql/constrained.py"] = sha256(
+            REPO / "src" / "nl2sql" / "constrained.py")
     if sealed:
         inputs["sealed_dbs"] = "eval/items/sealed_dbs.json"
         inputs["sealed_dbs_sha256"] = sha256(REPO / "eval" / "items" / "sealed_dbs.json")
@@ -317,6 +325,8 @@ def main() -> int:
         raise SystemExit(f"training data leaks into the test items: {inputs['leak_check']}")
     root = SEALED_OUT if sealed else OUT
     out = root / ("smoke" if args.limit else "repeat" if args.repeat else "") / run
+    if args.constrained:
+        out = root / "constrained" / ("smoke" if args.limit else "") / run
     record = out / f"step-{step}.json"
     if record.exists():
         if sealed:
@@ -342,9 +352,10 @@ def main() -> int:
                 try:
                     system, user = build_prompt(dbs[item.db], item.question)
                     t0 = time.time()
+                    constraint = for_database(dbs[item.db]) if args.constrained else None
                     text, finish = generate(
                         model, tokenizer, [{"role": "system", "content": system},
-                                           {"role": "user", "content": user}]
+                                           {"role": "user", "content": user}], constraint
                     )  # fmt: skip
                     seconds = round(time.time() - t0, 2)
                     row: dict[str, Any] = {"id": item.id, "db": item.db, "category": item.category,

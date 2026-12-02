@@ -198,8 +198,12 @@ def load_checkpoint(run: str, step: int, weights: Path | None) -> tuple[Any, Any
     return model, tokenizer, adapter
 
 
-def generate(model: Any, tokenizer: Any, messages: list[dict[str, str]]) -> tuple[str, str | None]:
-    """Greedy answer with the tokenizer's chat template, as in training; and why it stopped."""
+def generate(
+    model: Any, tokenizer: Any, messages: list[dict[str, str]], constraint: Any = None
+) -> tuple[str, str | None]:
+    """Greedy answer with the tokenizer's chat template, as in training; and why it stopped.
+    ``constraint``: a nl2sql.constrained.SqlConstraint for schema-constrained decoding
+    (slice 9.4), None for plain decoding."""
     from mlx_lm import stream_generate
     from mlx_lm.sample_utils import make_sampler
 
@@ -209,8 +213,13 @@ def generate(model: Any, tokenizer: Any, messages: list[dict[str, str]]) -> tupl
     if not (isinstance(prompt, list) and all(isinstance(t, int) for t in prompt)):
         raise SystemExit("the chat template did not return token ids")  # fmt: skip
     text, finish = "", None
+    extra: dict[str, Any] = {}
+    if constraint is not None:
+        from nl2sql.constrained import make_processor
+
+        extra["logits_processors"] = [make_processor(tokenizer, len(prompt), constraint)]
     for response in stream_generate(model, tokenizer, prompt, max_tokens=MAX_TOKENS,
-                                    sampler=make_sampler(temp=0.0)):  # fmt: skip
+                                    sampler=make_sampler(temp=0.0), **extra):  # fmt: skip
         text += response.text
         finish = response.finish_reason
     return text, finish
@@ -219,12 +228,15 @@ def generate(model: Any, tokenizer: Any, messages: list[dict[str, str]]) -> tupl
 def score_checkpoint(run: str, step: int, weights: Path | None, items: list[HeldoutItem],
                      summary_extra: dict[str, Any], manifest: dict[str, Any],
                      out: Path, root: Path = DATA / "dbs",
-                     verify: Callable[[], None] | None = None) -> dict[str, Any]:  # fmt: skip
+                     verify: Callable[[], None] | None = None,
+                     constraint_for: Callable[[HeldoutItem], Any] | None = None,
+                     ) -> dict[str, Any]:  # fmt: skip
     model, tokenizer, adapter = load_checkpoint(run, step, weights)
     rows, verdicts, start = [], [], time.time()
     for item in items:
         t0 = time.time()
-        text, finish = generate(model, tokenizer, list(item.messages))
+        constraint = constraint_for(item) if constraint_for is not None else None
+        text, finish = generate(model, tokenizer, list(item.messages), constraint)
         verdict = score_answer(item, text, root)
         verdicts.append(verdict)
         rows.append({"id": item.id, "category": item.category, "output": text,

@@ -22,6 +22,7 @@ import platform
 from importlib.metadata import version
 from typing import Any
 
+from prompt_check import prompts_sha256
 from score_heldout import (
     BASES,
     CODE,
@@ -33,8 +34,6 @@ from score_heldout import (
     score_checkpoint,
     sha256,
 )
-
-from prompt_check import prompts_sha256
 
 from nl2sql.data.context import CONFIGS, config_named
 from nl2sql.evaluation.manifest import git_state
@@ -74,6 +73,8 @@ def main() -> int:
     parser.add_argument("--limit", type=int, help="smoke test: first N questions")
     parser.add_argument("--context", choices=list(CONFIGS), default="full",
                         help="prompt context configuration (phase 5 ablations)")  # fmt: skip
+    parser.add_argument("--constrained", action="store_true",
+                        help="schema-constrained decoding (slice 9.4), into constrained/")
     args = parser.parse_args()
     run = args.run
     dev = ROOT / SPIDER / "dev.json"
@@ -124,6 +125,11 @@ def main() -> int:
     out = OUT / run if not args.limit else OUT / "smoke" / run
     if args.context != "full":
         out = out / f"context-{args.context}"
+    if args.constrained:
+        out = out / "constrained"
+        inputs["decoding"] = "schema-constrained (nl2sql.constrained, slice 9.4)"
+        inputs["code_files"]["src/nl2sql/constrained.py"] = sha256(
+            REPO / "src" / "nl2sql" / "constrained.py")
     record = out / f"step-{step}.json"
     if record.exists():
         old = json.loads(record.read_text())
@@ -132,7 +138,15 @@ def main() -> int:
         if "lenient" in old and all(old["inputs"].get(k) == inputs[k] for k in SKIP_KEYS):
             print(f"{run}: already scored")
             return 0
-    s = score_checkpoint(run, step, weights, items, {"inputs": inputs}, {}, out, ROOT, verify)
+    constraint_for = None
+    if args.constrained:
+        from nl2sql.constrained import for_database
+
+        def constraint_for(item: Any) -> Any:
+            return for_database(ROOT / item.db_path)
+
+    s = score_checkpoint(run, step, weights, items, {"inputs": inputs}, {}, out, ROOT, verify,
+                         constraint_for)  # fmt: skip
     answers = out / f"step-{step}.jsonl"
     rows = [json.loads(line) for line in answers.read_text().splitlines()]
     by_id = {i.id: i for i in items}
