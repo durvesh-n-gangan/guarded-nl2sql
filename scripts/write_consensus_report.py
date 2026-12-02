@@ -24,6 +24,7 @@ from __future__ import annotations
 import argparse
 import json
 import statistics
+import subprocess
 import tempfile
 from dataclasses import replace
 from pathlib import Path
@@ -137,6 +138,16 @@ def dev() -> int:
     return 0
 
 
+def _same_code(then: str, now: str) -> bool:
+    """True if the commits differ only in results/ and BUILD_STATE.md (the dev run's report
+    is committed between the two runs)."""
+    done = subprocess.run(  # noqa: S603 - fixed arguments
+        ["git", "-C", str(REPO), "diff", "--name-only", then, now],  # noqa: S607
+        capture_output=True, text=True, check=True,
+    )  # fmt: skip
+    return all(f.startswith("results/") or f == "BUILD_STATE.md" for f in done.stdout.split())
+
+
 def sealed() -> int:
     import system_report as sr
 
@@ -149,7 +160,7 @@ def sealed() -> int:
     commit, dirty = git_state(REPO)
     if dirty:
         raise SystemExit("commit the code first: the record names the code")
-    if devrec["dirty"] or devrec["code_commit"] != commit:
+    if devrec["dirty"] or not _same_code(devrec["code_commit"], commit):
         raise SystemExit("rerun dev on this commit first: the sealed run must use the same code")
     items, error = load_quietly(SEALED_ITEMS)
     if items is None:
