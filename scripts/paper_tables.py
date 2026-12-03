@@ -167,8 +167,11 @@ def t_further() -> Table:
             return json.loads(found[0].read_text())["engines"]["mysql"] if found else None
         return json.loads(path.read_text())["engines"]["mysql"] if path.exists() else None
 
-    def row(label: str, e: dict[str, Any] | None) -> list[str]:
+    def row(label: str, e: dict[str, Any] | None, dev: str = "") -> list[str]:
         if e is None:
+            dev_path = REPO / "runs" / dev / "dev.json"
+            if dev and dev_path.exists() and not json.loads(dev_path.read_text())["kept"]:
+                return [label, "not kept", "", "", "", ""]  # failed its development keep rule
             return [label, "not run", "", "", "", ""]
         c = e["counts"]
         return [label, str(c.get("correct", 0)), str(c.get("safe", 0)), str(c.get("wrong", 0)),
@@ -183,8 +186,10 @@ def t_further() -> Table:
                 for k in ("correct", "safe", "wrong")]  # fmt: skip
 
     rows = [row("greedy, round-3 adapter", sealed("kaggle-7b-r3")),
-            row("greedy, schema-constrained decoding (9.4)", sealed("kaggle-7b-r3", "constrained")),
-            row("greedy, after DPO on near misses (9.3)", sealed("kaggle-7b-r3-dpo"))]  # fmt: skip
+            row("greedy, schema-constrained decoding (9.4)", sealed("kaggle-7b-r3", "constrained"),
+                "constrained_9_4"),
+            row("greedy, after DPO on near misses (9.3)", sealed("kaggle-7b-r3-dpo"),
+                "dpo_9_3")]  # fmt: skip
     for label, path in (("consensus (8.2), mean of 3 seeds", REPO / "runs" / "system_sealed" /
                          "record.json"),
                         ("consensus + write refinements (9.2), mean of 3 seeds",
