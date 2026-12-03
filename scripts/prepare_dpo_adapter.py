@@ -3,12 +3,13 @@
     # put the notebook's output folder `run` at models/adapters/kaggle-7b-r3-dpo/run, then:
     uv run python scripts/prepare_dpo_adapter.py
 
-Checks the run record (finished, the base and revision of the round-3 run, every adapter file's
-sha256) and writes, next to it: run_manifest.json (the base model and revision, as
-scripts/score_heldout.base_model reads them), ckpt/checkpoint-<final step>/ with the final
-adapter, and runs/heldout/kaggle-7b-r3-dpo/choice.json naming that final step. Only the final
-adapter is used: no checkpoint is picked by its scores, so nothing is chosen with knowledge of
-the results. Then score it with the usual scripts (--run kaggle-7b-r3-dpo).
+Checks the run record (finished, reference adapter unchanged, the base and revision of the
+round-3 run, every adapter file's sha256) and writes, next to it: run_manifest.json (the base
+model and revision, as scripts/score_heldout.base_model reads them), ckpt/checkpoint-<final
+step>/ with the final adapter, and runs/heldout/kaggle-7b-r3-dpo/choice.json naming that final
+step. Only the final adapter is used: no checkpoint is picked by its scores, so nothing is
+chosen with knowledge of the results. Then score it with the usual scripts (--run
+kaggle-7b-r3-dpo).
 """
 
 from __future__ import annotations
@@ -34,6 +35,8 @@ def main() -> int:
     record = json.loads((run / "run_record.json").read_text())
     if not record.get("finished") or record.get("error"):
         raise SystemExit("the Kaggle run did not finish: continue it there first")
+    if record.get("ref_unchanged") is not True:
+        raise SystemExit("the reference adapter changed during the Kaggle run: do not use it")
     sft = json.loads(SFT.read_text())
     if (
         record["base"] != sft["config"]["model_id"]
