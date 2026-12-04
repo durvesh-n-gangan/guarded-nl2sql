@@ -79,9 +79,10 @@ def date_columns(db: Path) -> dict[tuple[str, str], str]:
                 if all(isinstance(v, int) and LOW <= v <= HIGH for v in found):
                     if _YEAR_NAME.search(name):
                         out[(table.lower(), name.lower())] = "int"
-                elif all(isinstance(v, str) and _DATE.fullmatch(v) for v in found):
-                    if _YEAR_NAME.search(name) or _TEXT_DATE_NAME.search(name):
-                        out[(table.lower(), name.lower())] = "text"
+                elif all(isinstance(v, str) and _DATE.fullmatch(v) for v in found) and (
+                    _YEAR_NAME.search(name) or _TEXT_DATE_NAME.search(name)
+                ):
+                    out[(table.lower(), name.lower())] = "text"
     finally:
         con.close()
     return out
