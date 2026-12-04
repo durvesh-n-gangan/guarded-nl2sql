@@ -26,13 +26,17 @@ from prompt_check import prompts_sha256
 from score_heldout import (
     BASES,
     CODE,
+    EXPORTS,
     GENERATION,
     REPO,
     base_files,
     base_model,
     checkpoints,
+    export_inputs,
     score_checkpoint,
+    scored_on,
     sha256,
+    trained_on,
 )
 
 from nl2sql.data.context import CONFIGS, config_named
@@ -57,7 +61,7 @@ TUNED = (
 )  # mlx-1.5b (2e-4) is broken; -dpo: slice 9.3
 SKIP_KEYS = ("base_files", "adapter_sha256", "dev_json_sha256", "spider_db_sha256",
              "questions", "generation", "code_files", "versions", "context",
-             "prompts_sha256")  # fmt: skip
+             "prompts_sha256", "export")  # fmt: skip
 
 
 def db_hashes(items: list[HeldoutItem]) -> dict[str, str]:
@@ -72,13 +76,15 @@ def chosen_step(run: str) -> int:
     """0 for an untuned base; otherwise the step chosen on the held-out set (slice 4.3)."""
     if run in BASES:
         return 0
+    if run in EXPORTS:  # the source run's chosen step, merged into the export
+        return EXPORTS[run][1]
     choice = json.loads((REPO / "runs" / "heldout" / run / "choice.json").read_text())
     return int(choice["chosen_step"])
 
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--run", choices=[*TUNED, *BASES], required=True)
+    parser.add_argument("--run", choices=[*TUNED, *BASES, *EXPORTS], required=True)
     parser.add_argument("--limit", type=int, help="smoke test: first N questions")
     parser.add_argument("--context", choices=list(CONFIGS), default="full",
                         help="prompt context configuration (phase 5 ablations)")  # fmt: skip
@@ -121,10 +127,8 @@ def main() -> int:
         "dev_json_sha256": sha256(dev), "spider_db_sha256": dbs, "questions": len(items),
         "prompts_sha256": prompts_sha256(every),
         "dev_questions": len(every), "context": context.as_record(),
-        "trained_on": "untuned base (no adapter)" if run in BASES
-        else "bitsandbytes NF4 4-bit (Kaggle)" if run.startswith("kaggle-")
-        else "MLX affine 4-bit, group 64 (Mac)",
-        "scored_on": "MLX affine 4-bit, group 64",
+        "trained_on": trained_on(run), "scored_on": scored_on(run),
+        "export": export_inputs(run),  # None except for exported GGUF runs (slice 9.7)
         "gold_not_runnable": broken, "prompt_version": PROMPT_VERSION,
         "system_prompt_sha256": hashlib.sha256(SYSTEM_PROMPT.encode()).hexdigest(),
         "generation": GENERATION, "code_commit": commit, "code_dirty": dirty,

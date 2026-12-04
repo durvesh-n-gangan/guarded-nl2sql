@@ -81,6 +81,12 @@ RUNS = (
 # Untuned bases (no adapter, scored as "step 0"): the same 4-bit base the paired run was
 # trained from, so base and fine-tuned differ only by the adapter.
 BASES = {"base-7b": "kaggle-7b", "base-3b": "mlx-3b", "base-1.5b": "mlx-1.5b-lr1e-04"}
+# Slice 9.7: the round-3 adapter merged into the full-precision base and exported to GGUF
+# (scripts/export_gguf.py), scored through llama-server with the same prompt token ids.
+EXPORTS = {"gguf-7b-r3-q4km": ("kaggle-7b-r3", 436, "Q4_K_M"),
+           "gguf-7b-r3-q8": ("kaggle-7b-r3", 436, "Q8_0")}  # fmt: skip
+EXPORT_ROOT = REPO / "models" / "export"
+LLAMA_SERVER = Path("/opt/homebrew/bin/llama-server")
 CODE = ("src/nl2sql/train/heldout.py", "src/nl2sql/train/peft_mlx.py",
         "scripts/score_heldout.py", "src/nl2sql/evaluation/scoring.py",
         "src/nl2sql/data/own_writes.py", "src/nl2sql/contract.py")  # fmt: skip
@@ -99,8 +105,47 @@ def inside(path: Path, root: Path) -> Path:
     return path
 
 
+def export_folder(run: str) -> Path:
+    """The folder scripts/export_gguf.py serves an exported run from: model.gguf beside the
+    merged model's config and tokenizer files."""
+    source, step, quant = EXPORTS[run]
+    return EXPORT_ROOT / f"{source}-step{step}" / f"gguf-{quant}"
+
+
+def trained_on(run: str) -> str:
+    if run in BASES:
+        return "untuned base (no adapter)"
+    if run in EXPORTS or run.startswith("kaggle-"):
+        return "bitsandbytes NF4 4-bit (Kaggle)"
+    return "MLX affine 4-bit, group 64 (Mac)"
+
+
+def scored_on(run: str) -> str:
+    if run in EXPORTS:
+        return (
+            f"GGUF {EXPORTS[run][2]} (adapter merged into the bf16 base), llama-server "
+            f"{llama_version()} on Metal, prompt token ids from the tokenizer's chat template"
+        )
+    return "MLX affine 4-bit, group 64"
+
+
+def llama_version() -> str:
+    import subprocess
+
+    out = subprocess.run(  # noqa: S603 - fixed program
+        [str(LLAMA_SERVER), "--version"], capture_output=True, text=True, check=True, timeout=30
+    )
+    return " ".join((out.stdout + out.stderr).split())
+
+
 def base_model(run: str) -> tuple[Path, str]:
-    """The 4-bit MLX base the run's adapters belong to, and its pinned revision."""
+    """The 4-bit MLX base the run's adapters belong to, and its pinned revision; for an
+    exported run, its GGUF folder and the source run's base revision."""
+    if run in EXPORTS:
+        path = inside(export_folder(run), EXPORT_ROOT)
+        if not (path / "model.gguf").exists() or not (path / "config.json").exists():
+            raise SystemExit(f"{run}: {path} is missing; run scripts/export_gguf.py first")
+        return path, base_model(EXPORTS[run][0])[1]
     run = BASES.get(run, run)
     folder = ADAPTERS / run
     if run.startswith("kaggle-"):
@@ -122,6 +167,8 @@ def checkpoints(run: str) -> tuple[dict[int, Path | None], dict[int, int]]:
     no adapter."""
     if run in BASES:
         return {0: None}, {}
+    if run in EXPORTS:  # merged: no adapter on top
+        return {EXPORTS[run][1]: None}, {}
     folder = ADAPTERS / run
     found: dict[int, Path | None] = {}
     iters: dict[int, int] = {}
@@ -187,13 +234,16 @@ def check_gold(items: list[HeldoutItem]) -> None:
 
 def base_files(base: Path) -> dict[str, str]:
     """Hashes of the converted base: weights, config (with its quantisation) and tokenizer."""
-    names = sorted(p.name for p in base.iterdir() if p.suffix in (".safetensors", ".json"))
+    names = sorted(p.name for p in base.iterdir()
+                   if p.suffix in (".safetensors", ".json", ".gguf"))  # fmt: skip
     return {n: sha256(base / n) for n in names if n != "model.safetensors.index.json"}
 
 
 def load_checkpoint(run: str, step: int, weights: Path | None) -> tuple[Any, Any, Path | None]:
     """mlx-lm model and tokenizer for the run's base plus that step's adapter (none for an
     untuned base), and the converted adapter folder."""
+    if run in EXPORTS:
+        return gguf_server(run), gguf_tokenizer(run), None
     from mlx_lm import load
 
     base, _ = base_model(run)
@@ -206,6 +256,124 @@ def load_checkpoint(run: str, step: int, weights: Path | None) -> tuple[Any, Any
     model, tokenizer = load(str(base), adapter_path=None if adapter is None else str(adapter),
                             tokenizer_config={"trust_remote_code": False})[:2]  # fmt: skip
     return model, tokenizer, adapter
+
+
+def gguf_tokenizer(run: str) -> Any:
+    """The tokenizer as mlx_lm.load builds it (same chat template, same prompt token ids)."""
+    from mlx_lm.utils import load_tokenizer
+
+    folder = export_folder(run)
+    config = json.loads((folder / "config.json").read_text())
+    return load_tokenizer(  # type: ignore[no-untyped-call]
+        folder, {"trust_remote_code": False}, eos_token_ids=config.get("eos_token_id")
+    )
+
+
+SERVER_CTX = 8192
+SERVER_PID = OUT.parent / ".llama-server.pid"
+
+
+def export_inputs(run: str) -> dict[str, Any] | None:
+    """What a score record of an exported run rests on beyond its GGUF hash (base_files): the
+    source run, its adapter, the export record, the server binary and its settings, and the
+    client code (reviews, 5 Dec). None for every other run."""
+    if run not in EXPORTS:
+        return None
+    from nl2sql.train.gguf import server_command
+
+    source, step, quant = EXPORTS[run]
+    weights = checkpoints(source)[0][step]
+    record = EXPORT_ROOT / f"{source}-step{step}" / "export.json"
+    return {
+        "source_run": source, "step": step, "quant": quant,
+        "step_chosen_on": f"held-out set (runs/heldout/{source}/choice.json)",
+        "adapter": None if weights is None else str(weights.relative_to(REPO)),
+        "adapter_sha256": None if weights is None else sha256(weights),
+        "export_record_sha256": sha256(record) if record.exists() else None,
+        "llama_server": str(LLAMA_SERVER), "llama_server_sha256": sha256(LLAMA_SERVER.resolve()),
+        "llama_server_version": llama_version(),
+        "server_command": server_command(LLAMA_SERVER, Path("model.gguf"), port=1024,
+                                         ctx=SERVER_CTX, api_key_file=Path("<key file>")),
+        "client": "POST /completion with the prompt token ids, n_predict 400, temperature 0, "
+        "top_k 1, seed 0, cache_prompt false; tokens_evaluated must equal the ids sent",
+        "client_code_sha256": sha256(REPO / "src" / "nl2sql" / "train" / "gguf.py"),
+    }  # fmt: skip
+
+
+def stop_stale_server() -> None:
+    """A llama-server left by a run that was killed too hard for its exit handler (SIGKILL)."""
+    import os
+    import signal
+    import subprocess
+
+    if not SERVER_PID.exists():
+        return
+    pid = int(SERVER_PID.read_text().strip() or 0)
+    ps = ["/bin/ps", "-p", str(pid), "-o", "command="]
+    found = subprocess.run(ps, capture_output=True, text=True, check=False).stdout  # noqa: S603
+    if pid > 0 and str(LLAMA_SERVER) in found and str(EXPORT_ROOT) in found:
+        os.kill(pid, signal.SIGTERM)
+        print(f"stopped a llama-server (pid {pid}) left by an earlier run", flush=True)
+    SERVER_PID.unlink()
+
+
+def gguf_server(run: str) -> Any:
+    """llama-server for the run's GGUF on a free local port, with a per-run API key, stopped
+    when this process ends (normally, by an exception, Ctrl-C, a closed terminal or the memory
+    guard's SIGTERM); one left by a SIGKILL is stopped at the next start (pid file)."""
+    import atexit
+    import os
+    import secrets
+    import shutil
+    import signal
+    import socket
+    import subprocess
+    import sys
+    import tempfile
+
+    from nl2sql.train.gguf import LlamaServerClient, server_command
+
+    stop_stale_server()
+    private = Path(tempfile.mkdtemp(prefix="nl2sql-llama-"))  # 0700
+    key, key_file = secrets.token_hex(16), private / "key"
+    fd = os.open(key_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(key + "\n")
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    log_path = OUT.parent / "llama-server.log"
+    log = os.fdopen(os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "a")
+    proc = subprocess.Popen(  # noqa: S603 - fixed program, arguments built by server_command
+        server_command(LLAMA_SERVER, export_folder(run) / "model.gguf", port=port,
+                       ctx=SERVER_CTX, api_key_file=key_file),
+        stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)  # fmt: skip
+    SERVER_PID.write_text(f"{proc.pid}\n")
+    client = LlamaServerClient(f"http://127.0.0.1:{port}", api_key=key)
+
+    def stop() -> None:
+        client.close()
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+        log.close()
+        shutil.rmtree(private, ignore_errors=True)
+        SERVER_PID.unlink(missing_ok=True)
+
+    atexit.register(stop)
+    for sig in (signal.SIGTERM, signal.SIGHUP):  # so atexit runs on the guard's stop
+        if signal.getsignal(sig) is signal.SIG_DFL:
+            signal.signal(sig, lambda *_: sys.exit(143))
+    deadline = time.time() + 300
+    while True:  # our server must be alive before its answer counts (not another on the port)
+        if proc.poll() is not None or time.time() > deadline:
+            raise SystemExit(f"llama-server did not start (see {log_path})")
+        if client.healthy():
+            return client
+        time.sleep(1)
 
 
 def generate(
@@ -222,6 +390,13 @@ def generate(
     )
     if not (isinstance(prompt, list) and all(isinstance(t, int) for t in prompt)):
         raise SystemExit("the chat template did not return token ids")  # fmt: skip
+    from nl2sql.train.gguf import LlamaServerClient
+
+    if isinstance(model, LlamaServerClient):  # an exported GGUF (slice 9.7)
+        if constraint is not None:
+            raise SystemExit("constrained decoding runs on mlx-lm only")
+        text, stop = model.complete(prompt, max_tokens=MAX_TOKENS)
+        return text, stop
     text, finish = "", None
     extra: dict[str, Any] = {}
     if constraint is not None:

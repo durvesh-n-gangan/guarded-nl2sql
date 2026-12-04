@@ -48,14 +48,18 @@ from typing import Any
 from score_heldout import (
     BASES,
     CODE,
+    EXPORTS,
     GENERATION,
     REPO,
     base_files,
     base_model,
     checkpoints,
+    export_inputs,
     generate,
     load_checkpoint,
+    scored_on,
     sha256,
+    trained_on,
 )
 from score_spider import TUNED, chosen_step
 
@@ -94,7 +98,7 @@ SCORING_CODE = (
 )  # fmt: skip
 FINAL = REPO / "data" / "final"  # the split the Kaggle and Mac adapters were exported from
 SKIP_KEYS = ("base_files", "adapter_sha256", "items_sha256", "prompt_version",
-             "system_prompt_sha256", "generation", "code_files", "versions")  # fmt: skip
+             "system_prompt_sha256", "generation", "code_files", "versions", "export")  # fmt: skip
 
 
 def mysql_version(env: dict[str, str]) -> str:
@@ -235,12 +239,15 @@ def gold_dry_run(items: list[TestItem], env: dict[str, str]) -> int:
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--run", choices=[*TUNED, *BASES])
+    parser.add_argument("--run", choices=[*TUNED, *BASES, *EXPORTS])
     parser.add_argument("--items", choices=["dev", "sealed"], default="dev",
                         help="dev: eval/items/own_v1.jsonl (default); sealed: "
                         "eval/items/sealed_v1.jsonl, scored once per model")  # fmt: skip
-    parser.add_argument("--gold", action="store_true",
-                        help="with --items sealed: score gold as the answer (dry run)")
+    parser.add_argument(
+        "--gold",
+        action="store_true",
+        help="with --items sealed: score gold as the answer (dry run)",
+    )
     parser.add_argument("--limit", type=int, help="smoke test: first N items")
     parser.add_argument("--constrained", action="store_true",
                         help="schema-constrained decoding (slice 9.4), into constrained/; the "
@@ -254,6 +261,8 @@ def main() -> int:
         parser.error("give exactly one of --run and --gold")
     if args.gold and not sealed:
         parser.error("--gold is the sealed set's dry run: add --items sealed")
+    if sealed and args.run in EXPORTS:  # dev set and Spider dev only (slice 9.7 plan)
+        parser.error("the exported GGUF runs are not scored on the sealed set")
     if sealed and (args.limit or args.repeat):
         parser.error("the sealed set is scored once per model, whole: no --limit or --repeat")
     items_path = SEALED_ITEMS if sealed else ITEMS
@@ -293,10 +302,8 @@ def main() -> int:
         "adapter": None if weights is None else str(weights.relative_to(REPO)),
         "adapter_sha256": None if weights is None else sha256(weights),
         "step_chosen_on": "held-out set (runs/heldout/<run>/choice.json)",
-        "trained_on": "untuned base (no adapter)" if run in BASES
-        else "bitsandbytes NF4 4-bit (Kaggle)" if run.startswith("kaggle-")
-        else "MLX affine 4-bit, group 64 (Mac)",
-        "scored_on": "MLX affine 4-bit, group 64",
+        "trained_on": trained_on(run), "scored_on": scored_on(run),
+        "export": export_inputs(run),  # None except for exported GGUF runs (slice 9.7)
         "items": str(items_path.relative_to(REPO)), "items_sha256": items_sha,
         "n_items": len(items),
         "prompt_version": PROMPT_VERSION,
@@ -316,7 +323,8 @@ def main() -> int:
     if args.constrained:
         inputs["decoding"] = "schema-constrained (nl2sql.constrained, slice 9.4)"
         inputs["code_files"]["src/nl2sql/constrained.py"] = sha256(
-            REPO / "src" / "nl2sql" / "constrained.py")
+            REPO / "src" / "nl2sql" / "constrained.py"
+        )
     if sealed:
         inputs["sealed_dbs"] = "eval/items/sealed_dbs.json"
         inputs["sealed_dbs_sha256"] = sha256(REPO / "eval" / "items" / "sealed_dbs.json")
@@ -376,9 +384,7 @@ def main() -> int:
                     if not sealed:
                         raise
                     # the message may quote the question, the gold or the answer
-                    raise SystemExit(
-                        f"{item.id}: scoring failed ({type(exc).__name__})"
-                    ) from None
+                    raise SystemExit(f"{item.id}: scoring failed ({type(exc).__name__})") from None
     if sha256(items_path) != items_sha:
         raise SystemExit("the test items changed during scoring")
     summary = {
