@@ -59,9 +59,14 @@ from nl2sql.executor.mysql_exec import (
     dry_run_mysql,
 )
 from nl2sql.executor.tiers import DeleteBudget, Tier
+from nl2sql.gate import GateDecision
 from nl2sql.mysql_setup import DEFAULT_SOCKET, connect
 
 _log = logging.getLogger(__name__)
+# PyMySQL ships no type information, so its connection and cursor cannot be typed; these
+# aliases name the role of each argument (phase 2 orch-review replay), mypy sees Any.
+type Connection = Any
+type Cursor = Any
 MYSQLDUMP = "/usr/local/mysql/bin/mysqldump"
 MYSQL_CLIENT = "/usr/local/mysql/bin/mysql"
 Raw = tuple[object, ...]
@@ -119,7 +124,7 @@ class MySQLApplied:
     undo: MySQLUndoRecord
 
 
-def _structure(cur: Any, database: str) -> dict[str, tuple[object, ...]]:
+def _structure(cur: Cursor, database: str) -> dict[str, tuple[object, ...]]:
     cur.execute(
         "select lower(table_name), lower(column_name), column_type, is_nullable, column_default, "
         "ordinal_position, column_key = 'PRI' "
@@ -160,7 +165,7 @@ def _changes(
 _FK_RULES = frozenset({"CASCADE", "SET NULL", "SET DEFAULT", "RESTRICT", "NO ACTION"})
 
 
-def _copy_foreign_keys(cur: Any, database: str, scratch: str, tables: frozenset[str]) -> None:
+def _copy_foreign_keys(cur: Cursor, database: str, scratch: str, tables: frozenset[str]) -> None:
     """Add the foreign keys between the copied tables to the scratch copy: CREATE TABLE LIKE
     copies none, and without them a preview could accept a change the real database refuses
     (dropping a referenced table or column). Names and rules come from information_schema
@@ -237,7 +242,7 @@ def sweep_scratch(env: dict[str, str], *, older_than_s: float = 3600.0) -> list[
     return dropped
 
 
-def _drop_scratch(admin: Any, scratch: str) -> bool:
+def _drop_scratch(admin: Connection, scratch: str) -> bool:
     """Drop the scratch database. A failure must not hide the preview's own result or error,
     so it is logged (with the name, to drop it by hand) instead of raised."""
     try:
@@ -250,7 +255,7 @@ def _drop_scratch(admin: Any, scratch: str) -> bool:
         return False
 
 
-def _stored_columns(cur: Any, database: str, table: str) -> list[str]:
+def _stored_columns(cur: Cursor, database: str, table: str) -> list[str]:
     """The columns a copy must fill, in table order: every column except generated ones
     (MySQL refuses values for those and computes them itself). A default expression such as
     CURRENT_TIMESTAMP is not a generated column and is copied."""
@@ -341,21 +346,30 @@ def backup_mysql(env: dict[str, str], database: str, folder: Path) -> Path:
         os.chmod(folder, 0o700)  # mkdir's mode is reduced by the umask
     stamp = dt.datetime.now(dt.UTC).strftime("%Y%m%dT%H%M%S%fZ")
     target = folder / f"{database}-{stamp}.sql"
-    fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
-        with _admin_options(env) as opt_name, os.fdopen(fd, "w") as out:
+        fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except OSError as exc:
+        raise MySQLRefused(f"backup failed: {exc}; nothing was changed") from exc
+    # The descriptor is wrapped first, so it is closed whatever fails next; any failure
+    # removes the half-made file (phase 2 orch-review replay), as sqlite_apply._backup does.
+    try:
+        with os.fdopen(fd, "w") as out, _admin_options(env) as opt_name:
             subprocess.run(  # noqa: S603 - fixed program and arguments
                 [MYSQLDUMP, f"--defaults-file={opt_name}", "--single-transaction",
                  "--set-gtid-purged=OFF", "--skip-lock-tables", "--triggers",
                  "--no-tablespaces", "--", database],
                 stdout=out, stderr=subprocess.PIPE, check=True, timeout=120,
             )  # fmt: skip
-    except subprocess.CalledProcessError as exc:
-        target.unlink(missing_ok=True)
-        raise MySQLRefused(f"backup failed: {exc.stderr.decode()[:200]}") from exc
-    except subprocess.TimeoutExpired as exc:
-        target.unlink(missing_ok=True)
-        raise MySQLRefused("backup did not finish within 120 s; nothing was changed") from exc
+    except BaseException as exc:
+        with contextlib.suppress(OSError):  # never replace the real error
+            target.unlink(missing_ok=True)
+        if isinstance(exc, subprocess.CalledProcessError):
+            raise MySQLRefused(f"backup failed: {exc.stderr.decode()[:200]}") from exc
+        if isinstance(exc, subprocess.TimeoutExpired):
+            raise MySQLRefused("backup did not finish within 120 s; nothing was changed") from exc
+        if isinstance(exc, OSError):
+            raise MySQLRefused(f"backup failed: {exc}; nothing was changed") from exc
+        raise
     return target
 
 
@@ -430,7 +444,7 @@ def _fingerprint(env: dict[str, str], database: str) -> tuple[str, frozenset[str
 
 
 def _raw_rows(
-    con: Any, tables: frozenset[str], *, lock: bool = False
+    con: Connection, tables: frozenset[str], *, lock: bool = False
 ) -> dict[str, tuple[tuple[str, ...], list[Raw]]]:
     out: dict[str, tuple[tuple[str, ...], list[Raw]]] = {}
     with con.cursor() as cur:
@@ -479,7 +493,7 @@ def _insert_columns(sql: str) -> frozenset[str] | None:
 
 
 def _server_assigned(
-    env: dict[str, str], database: str, decision: Any
+    env: dict[str, str], database: str, decision: GateDecision
 ) -> dict[str, frozenset[int]]:
     """Positions of AUTO_INCREMENT columns the server fills in: only for an INSERT into its
     own table whose column list leaves the column out (slice 2.8c review: an id computed by
@@ -645,7 +659,7 @@ def undo_mysql(env: dict[str, str], record: MySQLUndoRecord) -> None:
         _undo_rows(env, record)
 
 
-def _base_tables(con: Any) -> frozenset[str]:
+def _base_tables(con: Connection) -> frozenset[str]:
     with con.cursor() as cur:
         cur.execute(
             "select lower(table_name) from information_schema.tables "
@@ -654,7 +668,7 @@ def _base_tables(con: Any) -> frozenset[str]:
         return frozenset(str(r[0]) for r in cur.fetchall())
 
 
-def _inverse(cur: Any, step: MySQLRowStep, columns: tuple[str, ...]) -> None:
+def _inverse(cur: Cursor, step: MySQLRowStep, columns: tuple[str, ...]) -> None:
     table = _bq(step.table)
     match = " and ".join(f"{_bq(c)} <=> %s" for c in columns)
     if step.op == "I":

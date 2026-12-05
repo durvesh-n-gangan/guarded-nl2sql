@@ -133,7 +133,9 @@ def _execute(
     timeout_s: float,
     max_result_bytes: int,
 ) -> ReadResult:
-    denied = _install_read_policy(con, policy) or []
+    # The authorizer's own list: it starts empty (falsy), so never `or []` it into a copy
+    # it does not append to (phase 2 orch-review replay).
+    denied = _install_read_policy(con, policy)
     deadline = time.monotonic() + timeout_s
     stopped = threading.Event()
 

@@ -282,3 +282,23 @@ def test_the_wall_clock_limit_stops_a_query_the_progress_handler_misses(
             "with recursive r(n) as (select 1 union all select n + 1 from r) select count(*) from r",
             timeout_s=0.3,
         )
+
+
+def test_a_read_the_authorizer_denies_gives_the_authorizers_reason(shop: Path) -> None:
+    # Phase 2 orch-review replay (MEDIUM): `denied = ... or []` swapped the authorizer's
+    # (empty, so falsy) denial list for a new one, so a denied read showed only SQLite's
+    # generic "not authorized". Sent straight to the engine layer, as a gate bypass would.
+    from nl2sql.executor import sqlite_read
+    from nl2sql.executor.sqlite_auth import AuthPolicy
+    from nl2sql.executor.tiers import Tier
+
+    con = sqlite_read._open_readonly(shop)
+    try:
+        policy = AuthPolicy(tier=Tier.READ, readable=frozenset({"products"}),
+                            writable=frozenset())  # fmt: skip
+        with pytest.raises(ReadRefused, match="customers.* is not allowed") as caught:
+            sqlite_read._execute(con, "select * from customers", policy, max_rows=10,
+                                 timeout_s=1.0, max_result_bytes=10_000)  # fmt: skip
+    finally:
+        con.close()
+    assert "prohibited" not in str(caught.value)

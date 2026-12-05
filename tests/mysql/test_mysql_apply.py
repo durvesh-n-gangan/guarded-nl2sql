@@ -525,3 +525,22 @@ def test_odd_column_names_and_invisible_columns_are_copied(
     preview = preview_schema_mysql(env, db, "alter table odd modify hidden int not null")
     assert preview.schema_changes == ("table odd changed",)
     assert preview_schema_mysql(env, db, "drop table odd").rows_lost["odd"] == 2
+
+
+def test_a_backup_that_cannot_start_leaves_no_file(
+    env: dict[str, str], mysql_db: Build, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Phase 2 orch-review replay (LOW): a failure before or while starting mysqldump left an
+    # empty 0600 file behind (and its descriptor open), and a missing binary escaped as a
+    # raw FileNotFoundError.
+    from nl2sql.executor import mysql_apply
+
+    db = mysql_db("shop")
+    folder = tmp_path / "backups"
+    with pytest.raises(MySQLRefused, match="line breaks"):
+        mysql_apply.backup_mysql({**env, "NL2SQL_MYSQL_ADMIN_PASSWORD": "a\nb"}, db, folder)
+    assert list(folder.iterdir()) == []
+    monkeypatch.setattr(mysql_apply, "MYSQLDUMP", str(tmp_path / "no-such-mysqldump"))
+    with pytest.raises(MySQLRefused, match="backup failed"):
+        mysql_apply.backup_mysql(env, db, folder)
+    assert list(folder.iterdir()) == []
