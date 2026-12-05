@@ -44,10 +44,11 @@ examples you keep with `:remember`, the audit log and backups live in `~/.nl2sql
 
 ## How well it works
 
-Measured results are in `results/`; the plan and every decision behind them are in `PLAN.md`
-and `BUILD_STATE.md`. In short, on Spider dev (1,034 questions, this project's executor):
+Measured results are in `results/`; the design and the reasons behind it are in `PLAN.md`.
+In short, on Spider dev (1,034 questions, this project's executor):
 835 correct for the fine-tuned 7B with the prompt it was trained on, 839 with read consensus.
-The final numbers on unseen databases come from a sealed test set at the end of the project.
+The final numbers on unseen databases come from a sealed test set at the end of the project;
+its items and databases are kept private so it stays unseen.
 
 ## Development
 
