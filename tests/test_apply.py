@@ -307,3 +307,23 @@ def test_a_failed_backup_leaves_no_partial_file(
     with pytest.raises(sqlite3.OperationalError, match="disk full"):
         sqlite_apply._backup(shop, backups)
     assert list(backups.iterdir()) == []
+
+
+def test_undo_from_backup_restores_autoincrement_counters(shop: Path, backups: Path) -> None:
+    # Phase 2 review (LOW): sqlite_sequence was rebuilt from the copied rows, so an id freed
+    # by deleting the newest row could be handed out again after the undo.
+    con = sqlite3.connect(shop)
+    con.execute("create table tickets (id integer primary key autoincrement, note text)")
+    con.executemany("insert into tickets (note) values (?)", [("a",), ("b",), ("c",)])
+    con.execute("delete from tickets where id = 3")
+    con.commit()
+    con.close()
+    seq = "select seq from sqlite_sequence where name = 'tickets'"
+    assert q(shop, seq) == [(3,)]
+    applied = apply(
+        shop, dry_run(shop, "drop table audit_log"), backup_dir=backups,
+        typed_confirmation="audit_log",
+    )  # fmt: skip
+    undo(shop, applied.undo)
+    assert q(shop, seq) == [(3,)]
+    assert q(shop, "select count(*) from audit_log") == [(3,)]

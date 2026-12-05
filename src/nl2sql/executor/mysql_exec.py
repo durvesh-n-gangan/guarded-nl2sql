@@ -17,17 +17,22 @@ Dry run of row changes: MySQL triggers run with their definer's rights and are n
 by the tier's grants (slice 0.4), so every trigger on a table the statement can reach must be
 approved first. Foreign-key cascades fire no triggers in MySQL, so changes are found by
 snapshotting every reachable table (target, cascade children, approved triggers' targets)
-before and after inside the transaction, which is always rolled back. Schema changes commit
+before and after inside the transaction, which is always rolled back. InnoDB keeps an
+AUTO_INCREMENT counter advanced after a rollback, so a counter the dry run moved is set back
+afterwards (as the ddl account, an in-place metadata change) unless another session has moved
+it since; MySQL never sets a counter below the highest id in use. Schema changes commit
 implicitly in MySQL and are previewed on a scratch copy (slice 2.8b).
 """
 
 from __future__ import annotations
 
 import contextlib
+import logging
 import re
 import threading
 from collections import Counter
 from dataclasses import dataclass
+from typing import Any
 
 import pymysql  # type: ignore[import-untyped]
 
@@ -36,6 +41,7 @@ from nl2sql.executor.sqlite_read import ReadResult
 from nl2sql.executor.tiers import DeleteBudget, Tier, assign_tier, escalate_tables
 from nl2sql.mysql_setup import connect
 
+_log = logging.getLogger(__name__)
 _TIER_ACCOUNT = {Tier.READ: "read", Tier.ADD: "add", Tier.CHANGE: "change", Tier.DESTRUCTIVE: "ddl"}
 # A trigger body is followed by every table name it mentions (an over-approximation: tables
 # it only reads are snapshotted too). Bodies that call procedures, run dynamic SQL or name a
@@ -226,6 +232,54 @@ def _run_with_deadline(
         raise MySQLRefused(_timeout_message(timeout_s, kill_failed))
 
 
+def _counters(cur: Any, database: str, tables: frozenset[str]) -> dict[str, int]:
+    """The current AUTO_INCREMENT counter of each of ``tables`` that has one (read live, not
+    from the cached statistics)."""
+    cur.execute("set session information_schema_stats_expiry = 0")
+    cur.execute(
+        "select lower(table_name), auto_increment from information_schema.tables "
+        "where table_schema = %s and auto_increment is not null",
+        (database,),
+    )
+    return {str(t): int(v) for t, v in cur.fetchall() if str(t) in tables}
+
+
+def _reset_counters(
+    env: dict[str, str], database: str, start: dict[str, int], used: dict[str, int]
+) -> None:
+    """Set back each counter the rolled-back dry run moved (``start`` before it, ``used``
+    inside it), only if it still stands where the dry run left it: if another session has
+    inserted since, its value stays. A failure (including a 3 s lock wait) is logged, never
+    raised: the counter is cosmetic and the dry run's own result or error matters more.
+    Accepted residual: a row another session inserts and deletes inside the dry run's own
+    window is not seen, and its freed id can be handed out again."""
+    moved = {t: v for t, v in start.items() if used.get(t, v) != v}
+    if not moved:
+        return
+    try:
+        # The ddl account by design: only it holds ALTER, and the statement is fixed (table
+        # names from information_schema within the dry run's writable tables, values read
+        # before the model's statement ran), so the model's SQL cannot choose what changes.
+        con = connect("ddl", env, database, read_timeout=10)
+        try:
+            with con.cursor() as cur:
+                # The ALTER needs the table's metadata lock: never wait behind another
+                # session's open transaction for long (MySQL's default is a year).
+                cur.execute("set session lock_wait_timeout = 3")
+                now = _counters(cur, database, frozenset(moved))
+                for table, value in sorted(moved.items()):
+                    if now.get(table) == used[table]:
+                        cur.execute(
+                            f"alter table {_bq(table)} auto_increment = {int(value)}, "
+                            "algorithm = inplace, lock = none"
+                        )
+        finally:
+            con.close()
+    except Exception as exc:  # noqa: BLE001 - runs in a finally block; must not mask the dry run
+        _log.warning("AUTO_INCREMENT counter of %r not set back after a dry run: %r",
+                     sorted(moved), str(exc))  # fmt: skip
+
+
 def _timeout_message(timeout_s: float, kill_failed: list[str]) -> str:
     message = f"time limit of {timeout_s:g}s exceeded"
     if kill_failed:
@@ -324,6 +378,8 @@ def dry_run_mysql(
         bad = ", ".join(sorted(writable_set & schema.non_transactional))
         raise MySQLRefused(f"{bad} cannot be rolled back (not InnoDB); a dry run is not possible")
     columns: dict[str, tuple[int, ...]] = {}
+    start: dict[str, int] = {}
+    used: dict[str, int] = {}
     # read_timeout is a second bound if the KILL QUERY in _run_with_deadline cannot be sent.
     con = connect(_TIER_ACCOUNT[static], env, database, read_timeout=int(timeout_s) + 30)
     try:
@@ -333,14 +389,21 @@ def dry_run_mysql(
                 names = [str(d[0]).lower() for d in cur.description or ()]
                 columns[table] = tuple(names.index(k) for k in schema.gate.keys.get(table, ()))
         con.begin()
+        with con.cursor() as cur:
+            start = _counters(cur, database, writable_set)
         before = _snapshot(con, writable_set)
-        _run_with_deadline(env, con, decision.sql, timeout_s)
+        try:
+            _run_with_deadline(env, con, decision.sql, timeout_s)
+        finally:
+            with contextlib.suppress(pymysql.err.MySQLError), con.cursor() as cur:
+                used = _counters(cur, database, writable_set)
         after = _snapshot(con, writable_set)
     finally:
         # Closing discards the transaction on the server even if this rollback fails.
         with contextlib.suppress(pymysql.err.MySQLError):
             con.rollback()
         con.close()
+        _reset_counters(env, database, start, used)
     changes = _diff(before, after, columns)
     changed = Counter(c.table for c in changes if c.op in ("U", "D"))
     rows = {t: sum(counter.values()) for t, counter in before.items()}

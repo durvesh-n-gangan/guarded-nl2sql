@@ -200,3 +200,170 @@ def test_a_trigger_that_calls_a_procedure_is_refused(env: dict[str, str], mysql_
             "insert into customers (name, joined) values ('P', '2025-06-01')",
             approved_triggers=frozenset({"customers_call"}),
         )
+
+
+def _counter(as_tier: Connect, db: str, table: str) -> object:
+    con = as_tier("read", db)
+    with con.cursor() as cur:
+        cur.execute("set session information_schema_stats_expiry = 0")
+        cur.execute(
+            "select auto_increment from information_schema.tables "
+            "where table_schema = %s and table_name = %s",
+            (db, table),
+        )
+        value = cur.fetchone()[0]
+    con.commit()
+    return value
+
+
+def _tickets(as_tier: Connect, db: str) -> None:
+    con = as_tier("admin", db)
+    with con.cursor() as cur:
+        cur.execute("create table tickets (id int auto_increment primary key, note varchar(20))")
+        cur.execute("insert into tickets (note) values ('a'), ('b')")
+    con.commit()
+
+
+def test_a_row_dry_run_leaves_the_auto_increment_counter_as_it_was(
+    env: dict[str, str], as_tier: Connect, mysql_db: Build
+) -> None:
+    # Phase 2 review (LOW): InnoDB keeps the counter advanced after a rollback, so every
+    # preview of an INSERT left a gap in the ids.
+    db = mysql_db("shop")
+    _tickets(as_tier, db)
+    assert _counter(as_tier, db, "tickets") == 3
+    preview = dry_run_mysql(env, db, "insert into tickets (note) values ('c')")
+    assert _counter(as_tier, db, "tickets") == 3
+    apply_mysql(env, db, preview, backup_dir=Path("/nonexistent"))
+    assert scalar(as_tier, db, "select max(id) from tickets") == 3  # the id the preview showed
+
+
+def test_the_counter_is_left_alone_if_another_session_inserted_meanwhile(
+    env: dict[str, str], as_tier: Connect, mysql_db: Build, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import nl2sql.executor.mysql_exec as mysql_exec
+
+    db = mysql_db("shop")
+    _tickets(as_tier, db)
+    real = mysql_exec._reset_counters
+
+    def busy(*args: object, **kwargs: object) -> None:
+        con = as_tier("admin", db)
+        with con.cursor() as cur:
+            cur.execute("insert into tickets (note) values ('other')")
+        con.commit()
+        real(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(mysql_exec, "_reset_counters", busy)
+    dry_run_mysql(env, db, "insert into tickets (note) values ('c')")
+    # Another session took id 4 after the dry run used (and lost) 3: no reset, no reuse.
+    assert scalar(as_tier, db, "select max(id) from tickets") == 4
+    assert _counter(as_tier, db, "tickets") == 5
+
+
+def test_the_scratch_copy_keeps_foreign_keys(
+    env: dict[str, str], as_tier: Connect, mysql_db: Build
+) -> None:
+    # Phase 2 review (LOW): CREATE TABLE LIKE copies no foreign keys, so a preview could
+    # accept a change the real database refuses.
+    db = mysql_db("shop")
+    with pytest.raises(MySQLRefused, match="foreign key"):
+        preview_schema_mysql(env, db, "drop table customers")
+    assert scalar(as_tier, db, "select count(*) from customers") == 8
+    leftover = scalar(
+        as_tier,
+        db,
+        "select count(*) from information_schema.schemata where schema_name like 'nl2sql_scratch_%'",
+    )
+    assert leftover == 0
+    preview = preview_schema_mysql(env, db, "drop table audit_log")  # no foreign keys involved
+    assert preview.schema_changes == ("table audit_log dropped",)
+
+
+def test_a_scratch_database_that_cannot_be_dropped_is_logged(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from nl2sql.executor.mysql_apply import _drop_scratch
+
+    class Broken:
+        def cursor(self) -> "Broken":
+            return self
+
+        def __enter__(self) -> "Broken":
+            return self
+
+        def __exit__(self, *exc: object) -> None:
+            return None
+
+        def execute(self, sql: str) -> None:
+            raise RuntimeError("server gone away")
+
+    with caplog.at_level("WARNING", logger="nl2sql.executor.mysql_apply"):
+        _drop_scratch(Broken(), "nl2sql_scratch_abc123")
+    assert "nl2sql_scratch_abc123" in caplog.text
+    assert "server gone away" in caplog.text
+
+
+def test_a_counter_that_cannot_be_set_back_is_logged_not_raised(
+    env: dict[str, str], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    import pymysql  # type: ignore[import-untyped]
+
+    import nl2sql.executor.mysql_exec as mysql_exec
+
+    def refuse(*args: object, **kwargs: object) -> None:
+        raise pymysql.err.OperationalError(1045, "access denied")
+
+    monkeypatch.setattr(mysql_exec, "connect", refuse)
+    with caplog.at_level("WARNING", logger="nl2sql.executor.mysql_exec"):
+        mysql_exec._reset_counters(env, "nl2sql_x", {"tickets": 3}, {"tickets": 4})
+        mysql_exec._reset_counters(env, "nl2sql_x", {"tickets": 3}, {"tickets": 3})  # unmoved
+    assert caplog.text.count("not set back") == 1
+    assert "tickets" in caplog.text
+
+
+def test_a_failed_dry_run_also_sets_the_counter_back(
+    env: dict[str, str], as_tier: Connect, mysql_db: Build
+) -> None:
+    db = mysql_db("shop")
+    _tickets(as_tier, db)
+    with pytest.raises(MySQLRefused, match="[Dd]uplicate"):
+        # The first row takes id 3 from the counter, the second collides with id 1.
+        dry_run_mysql(env, db, "insert into tickets (id, note) values (null, 'c'), (1, 'x')")
+    assert _counter(as_tier, db, "tickets") == 3
+
+
+def test_a_locked_table_does_not_hang_the_dry_run(
+    env: dict[str, str], as_tier: Connect, mysql_db: Build, caplog: pytest.LogCaptureFixture
+) -> None:
+    import time
+
+    db = mysql_db("shop")
+    _tickets(as_tier, db)
+    holder = as_tier("admin", db)
+    holder.begin()
+    with holder.cursor() as cur:
+        cur.execute("select * from tickets where id = 1")  # holds the metadata lock
+    start = time.monotonic()
+    with caplog.at_level("WARNING", logger="nl2sql.executor.mysql_exec"):
+        dry_run_mysql(env, db, "insert into tickets (note) values ('c')")
+    holder.rollback()
+    assert time.monotonic() - start < 15
+    assert "not set back" in caplog.text
+
+
+def test_foreign_key_rules_are_copied_to_the_scratch_copy(
+    env: dict[str, str], as_tier: Connect, mysql_db: Build
+) -> None:
+    # With ON DELETE CASCADE copied, dropping the parent's referenced column still fails on
+    # the scratch copy as on the real database; a composite self-reference is copied too.
+    db = mysql_db("shop")
+    con = as_tier("admin", db)
+    with con.cursor() as cur:
+        cur.execute(
+            "create table parts (a int, b int, pa int, pb int, primary key (a, b), "
+            "foreign key (pa, pb) references parts (a, b) on delete cascade on update set null)"
+        )
+    con.commit()
+    with pytest.raises(MySQLRefused, match="foreign key"):
+        preview_schema_mysql(env, db, "alter table parts drop column a")

@@ -20,8 +20,8 @@ changed since:
   trigger would make that impossible, everything is rolled back and the backup is the way
   back. Real numbers are restored from their 15-digit text form, so a value that needs more
   digits fails the check and is refused rather than restored inexactly;
-- schema changes are undone by restoring the backup, and only if the whole database is
-  exactly as the change left it.
+- schema changes are undone by restoring the backup (AUTOINCREMENT counters included), and
+  only if the whole database is exactly as the change left it.
 """
 
 from __future__ import annotations
@@ -389,3 +389,19 @@ def _replace_contents(con: sqlite3.Connection) -> None:
     for kind, _, sql in sorted(saved, key=lambda o: -order[o[0]]):
         if kind != "table":
             con.execute(sql)
+
+    # Copying the rows rebuilt AUTOINCREMENT counters from the highest id left, so an id freed
+    # by deleting the newest row could be handed out again; put back the saved counters
+    # (phase 2 review).
+    def has_sequence(schema: str) -> bool:
+        found = con.execute(
+            f"select 1 from {schema}.sqlite_master where name = 'sqlite_sequence'"  # noqa: S608
+        ).fetchone()
+        return found is not None
+
+    if has_sequence("nl2sql_backup") and has_sequence("main"):
+        con.execute("delete from main.sqlite_sequence")
+        con.execute(
+            "insert into main.sqlite_sequence (name, seq) "
+            "select name, seq from nl2sql_backup.sqlite_sequence"
+        )

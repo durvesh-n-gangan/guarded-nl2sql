@@ -2,9 +2,10 @@
 
 - ``preview_schema_mysql``: DDL commits implicitly in MySQL (slice 0.4), so a schema change is
   previewed on a scratch copy: a fresh ``nl2sql_scratch_<random>`` database gets a copy of
-  every table (made by the admin account; triggers are not copied, so none can fire), the
-  statement runs there as the destructive tier's account, the structures are compared, and
-  the scratch database is always dropped.
+  every table and the foreign keys between them (made by the admin account; triggers are not
+  copied, so none can fire), the statement runs there as the destructive tier's account, the
+  structures are compared, and the scratch database is always dropped (a failed drop is
+  logged with the database's name).
 - ``undo_mysql`` (PLAN.md §4.5b "Undo as in §4.5"): a row change is undone by inverse
   statements built from the exact values read inside the apply transaction (never from
   model SQL), run as the ``ddl`` account with the touched rows locked; it commits only if the
@@ -26,6 +27,7 @@ from __future__ import annotations
 import contextlib
 import datetime as dt
 import hashlib
+import logging
 import os
 import secrets
 import subprocess
@@ -55,6 +57,7 @@ from nl2sql.executor.mysql_exec import (
 from nl2sql.executor.tiers import DeleteBudget, Tier
 from nl2sql.mysql_setup import DEFAULT_SOCKET, connect
 
+_log = logging.getLogger(__name__)
 MYSQLDUMP = "/usr/local/mysql/bin/mysqldump"
 MYSQL_CLIENT = "/usr/local/mysql/bin/mysql"
 Raw = tuple[object, ...]
@@ -150,6 +153,57 @@ def _changes(
     return tuple(out)
 
 
+_FK_RULES = frozenset({"CASCADE", "SET NULL", "SET DEFAULT", "RESTRICT", "NO ACTION"})
+
+
+def _copy_foreign_keys(cur: Any, database: str, scratch: str, tables: frozenset[str]) -> None:
+    """Add the foreign keys between the copied tables to the scratch copy: CREATE TABLE LIKE
+    copies none, and without them a preview could accept a change the real database refuses
+    (dropping a referenced table or column). Names and rules come from information_schema
+    with fixed queries; a rule outside MySQL's five is refused rather than copied. The
+    caller's session has foreign_key_checks off, so existing rows are not re-validated. A
+    foreign key to a table outside the copy (another database) is not copied."""
+    cur.execute(
+        "select constraint_name, lower(table_name), lower(referenced_table_name), "
+        "update_rule, delete_rule from information_schema.referential_constraints "
+        "where constraint_schema = %s and unique_constraint_schema = %s",
+        (database, database),
+    )
+    constraints = [tuple(str(v) for v in r) for r in cur.fetchall()]
+    cur.execute(
+        "select constraint_name, lower(table_name), column_name, referenced_column_name "
+        "from information_schema.key_column_usage "
+        "where table_schema = %s and referenced_table_name is not null "
+        "order by constraint_name, ordinal_position",
+        (database,),
+    )
+    columns: dict[tuple[str, str], list[tuple[str, str]]] = {}
+    for name, table, col, ref in cur.fetchall():
+        columns.setdefault((str(name), str(table)), []).append((str(col), str(ref)))
+    for name, table, parent, on_update, on_delete in sorted(constraints):
+        if table not in tables or parent not in tables:
+            continue
+        if not {on_update, on_delete} <= _FK_RULES:  # pragma: no cover - MySQL has only these
+            raise MySQLRefused(f"foreign key {name} has a rule this preview cannot copy")
+        pairs = columns[(name, table)]
+        cur.execute(
+            f"alter table {_bq(scratch)}.{_bq(table)} add constraint {_bq(name)} foreign key "
+            f"({', '.join(_bq(c) for c, _ in pairs)}) references {_bq(scratch)}.{_bq(parent)} "
+            f"({', '.join(_bq(r) for _, r in pairs)}) on update {on_update} on delete {on_delete}"
+        )
+
+
+def _drop_scratch(admin: Any, scratch: str) -> None:
+    """Drop the scratch database. A failure must not hide the preview's own result or error,
+    so it is logged (with the name, to drop it by hand) instead of raised."""
+    try:
+        with admin.cursor() as cur:
+            cur.execute(f"drop database if exists {_bq(scratch)}")
+    except Exception as exc:  # noqa: BLE001 - cleanup in a finally block
+        _log.warning("scratch database %s could not be dropped (%r); drop it by hand",
+                     scratch, str(exc))  # fmt: skip
+
+
 def preview_schema_mysql(env: dict[str, str], database: str, sql: str) -> MySQLSchemaPreview:
     schema, decision = _check(env, database, sql)
     if decision.kind != "schema" and decision.schema_action != "truncate":
@@ -168,6 +222,7 @@ def preview_schema_mysql(env: dict[str, str], database: str, sql: str) -> MySQLS
                 src, dst = f"{_bq(database)}.{_bq(table)}", f"{_bq(scratch)}.{_bq(table)}"
                 cur.execute(f"insert into {dst} select * from {src}")  # noqa: S608
                 counts[table] = int(cur.rowcount)
+            _copy_foreign_keys(cur, database, scratch, schema.gate.tables)
             admin.commit()
             before = _structure(cur, scratch)
         admin.commit()  # end the read snapshot, so the structure after the DDL is seen
@@ -180,8 +235,7 @@ def preview_schema_mysql(env: dict[str, str], database: str, sql: str) -> MySQLS
             after = _structure(cur, scratch)
         admin.commit()
     finally:
-        with contextlib.suppress(Exception), admin.cursor() as cur:
-            cur.execute(f"drop database if exists {_bq(scratch)}")
+        _drop_scratch(admin, scratch)
         admin.close()
     changes = _changes(before, after)
     if decision.schema_action == "truncate":
