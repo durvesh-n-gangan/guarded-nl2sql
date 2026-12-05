@@ -33,7 +33,10 @@ pytestmark = pytest.mark.skipif(ENV is None, reason="private MySQL instance not 
 
 @pytest.fixture
 def env() -> dict[str, str]:
-    assert ENV is not None
+    # pytestmark above applies to no test (pytest ignores it in a conftest), so every fixture
+    # that needs the instance comes through here and skips when it is missing.
+    if ENV is None:
+        pytest.skip("private MySQL instance not running")
     return ENV
 
 
