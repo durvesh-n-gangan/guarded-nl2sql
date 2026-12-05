@@ -22,7 +22,15 @@ import unicodedata
 from pathlib import Path
 from typing import TextIO
 
-from nl2sql.pipeline import Answer, Backend, Model, MysqlBackend, Pipeline, SqliteBackend
+from nl2sql.pipeline import (
+    Answer,
+    AuditNotWritten,
+    Backend,
+    Model,
+    MysqlBackend,
+    Pipeline,
+    SqliteBackend,
+)
 
 MAX_ROWS_SHOWN = 20
 MAX_CELL = 200
@@ -114,6 +122,9 @@ class _Session:
             return
         try:
             self.pipe.confirm(answer.write_id, typed=typed)
+        except AuditNotWritten as exc:
+            self.say(f"Done, with a warning: {safe(exc)}")
+            return
         except Exception as exc:  # noqa: BLE001 - the executor's refusal, shown to the user
             self.say(f"Refused: {safe(exc)}")
             return
@@ -130,6 +141,8 @@ class _Session:
             try:
                 self.pipe.undo()
                 self.say("Undone.")
+            except AuditNotWritten as exc:
+                self.say(f"Undone, with a warning: {safe(exc)}")
             except IndexError:
                 self.say("Nothing to undo.")
             except Exception as exc:  # noqa: BLE001 - shown to the user, never hidden

@@ -34,7 +34,15 @@ def test_load_env_of_a_missing_file_is_empty(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    "name", ["shop; drop database mysql", "mysql", "nl2sql_x`y", "other_db", "nl2sql_"]
+    "name",
+    [
+        "shop; drop database mysql",
+        "mysql",
+        "nl2sql_x`y",
+        "other_db",
+        "nl2sql_",
+        "nl2sql_scratch_ab",
+    ],
 )
 def test_only_plain_project_database_names_are_built_or_dropped(name: str) -> None:
     with pytest.raises(ValueError, match="nl2sql_"):

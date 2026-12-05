@@ -170,6 +170,8 @@ def _check_name(database: str) -> None:
         raise ValueError(
             f"only project databases ({DB_PREFIX}<letters, digits, _>) can be built or dropped"
         )
+    if database.startswith(f"{DB_PREFIX}scratch_"):  # reserved: the startup sweep drops these
+        raise ValueError(f"{DB_PREFIX}scratch_* names are reserved for preview copies")
 
 
 def build_mysql(name: str, env: dict[str, str], database: str | None = None) -> str:

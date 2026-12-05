@@ -33,7 +33,7 @@ from nl2sql.executor.mysql_apply import MySQLUndoRefused
 from nl2sql.executor.mysql_exec import MySQLRefused
 from nl2sql.executor.sqlite_apply import UndoRefused
 from nl2sql.executor.sqlite_write import WriteRefused
-from nl2sql.pipeline import Answer, ConfirmationNeeded, Pipeline
+from nl2sql.pipeline import Answer, AuditNotWritten, ConfirmationNeeded, Pipeline
 
 HOSTS = frozenset({"127.0.0.1", "localhost"})
 PORT = 8765
@@ -124,6 +124,8 @@ def create_app(pipe: Pipeline) -> tuple[FastAPI, str]:
         try:
             with lock:
                 pipe.confirm(body.write_id, typed=body.typed)
+        except AuditNotWritten as exc:
+            return {"done": True, "warning": str(exc)}
         except KeyError as exc:
             raise HTTPException(status_code=404, detail="no such write waiting") from exc
         except ConfirmationNeeded as exc:
@@ -148,6 +150,8 @@ def create_app(pipe: Pipeline) -> tuple[FastAPI, str]:
         try:
             with lock:
                 pipe.undo()
+        except AuditNotWritten as exc:
+            return {"done": True, "warning": str(exc)}
         except IndexError as exc:
             raise HTTPException(status_code=409, detail="nothing to undo") from exc
         except (WriteRefused, MySQLRefused, UndoRefused, MySQLUndoRefused) as exc:

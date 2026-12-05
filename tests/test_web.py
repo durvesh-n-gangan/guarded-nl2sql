@@ -226,3 +226,30 @@ def test_api_handlers_run_on_the_server_thread_not_a_worker_thread(
     handlers = {r.path: r.endpoint for r in app.routes if r.path.startswith("/api")}  # type: ignore[attr-defined]
     assert handlers
     assert all(inspect.iscoroutinefunction(h) for h in handlers.values())
+
+
+def test_an_audit_failure_after_a_commit_is_done_with_a_warning(
+    shop: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from nl2sql.executor.audit import AuditLog
+
+    real = AuditLog.record
+
+    def record(self: AuditLog, **kwargs: object) -> object:
+        if kwargs.get("outcome") in ("confirmed", "undone"):
+            raise OSError("disk full")
+        return real(self, **kwargs)  # type: ignore[arg-type]
+
+    q = "Move Bo to Paris"
+    web, token = client(shop, tmp_path, {q: MOVE})
+    h = {"X-NL2SQL-Token": token}
+    reply = web.post("/api/ask", json={"question": q}, headers=h).json()
+    monkeypatch.setattr(AuditLog, "record", record)
+    done = web.post("/api/confirm", json={"write_id": reply["write_id"]}, headers=h)
+    assert done.status_code == 200
+    assert "audit log" in done.json()["warning"]
+    assert _city(shop) == "Paris"
+    undone = web.post("/api/undo", headers=h)
+    assert undone.status_code == 200
+    assert "audit log" in undone.json()["warning"]
+    assert _city(shop) == "Lyon"

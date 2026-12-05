@@ -287,3 +287,74 @@ def test_a_write_split_asks_back(shop: Path, tmp_path: Path) -> None:
     assert "with different changes" in answer.text
     with pytest.raises(KeyError):
         pipe.decline("unknown")
+
+
+def _audit_fails_on(monkeypatch: pytest.MonkeyPatch, *outcomes: str) -> None:
+    from nl2sql.executor.audit import AuditLog
+
+    real = AuditLog.record
+
+    def record(self: AuditLog, **kwargs: object) -> object:
+        if kwargs.get("outcome") in outcomes:
+            raise OSError("disk full")
+        return real(self, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(AuditLog, "record", record)
+
+
+def test_an_audit_failure_after_a_commit_says_the_change_was_applied(
+    shop: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Phase 2 review: an audit write that failed after the commit raised as if the change had
+    # failed, while it stayed committed.
+    from nl2sql.pipeline import AuditNotWritten
+
+    q = "Move Bo to Paris"
+    pipe, _ = make(shop, tmp_path, {q: [MOVE] * 5})
+    answer = pipe.ask(q)
+    assert answer.write_id is not None
+    _audit_fails_on(monkeypatch, "confirmed", "undone")
+    with pytest.raises(AuditNotWritten, match="was applied.*disk full") as caught:
+        pipe.confirm(answer.write_id)
+    assert caught.value.applied is not None
+    assert _city(shop, 2) == "Paris"
+    with pytest.raises(AuditNotWritten, match="was undone.*disk full"):
+        pipe.undo()  # the undo record was kept
+    assert _city(shop, 2) == "Lyon"
+
+
+def test_an_audit_failure_while_recording_a_refusal_keeps_the_refusal(
+    shop: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    q = "Move Bo to Paris"
+    pipe, _ = make(shop, tmp_path, {q: [MOVE] * 5})
+    answer = pipe.ask(q)
+    assert answer.write_id is not None
+    con = sqlite3.connect(shop)
+    con.execute("update customers set city = 'Rome' where id = 2")  # the data moves
+    con.commit()
+    con.close()
+    _audit_fails_on(monkeypatch, "refused")
+    with pytest.raises(Exception, match="changed since the preview") as caught:
+        pipe.confirm(answer.write_id)
+    assert any("audit" in n for n in getattr(caught.value, "__notes__", []))
+
+
+def test_a_broken_audit_chain_after_a_commit_is_named_as_possible_tampering(
+    shop: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from nl2sql.executor.audit import AuditLog, AuditTampered
+    from nl2sql.pipeline import AuditNotWritten
+
+    q = "Move Bo to Paris"
+    pipe, _ = make(shop, tmp_path, {q: [MOVE] * 5})
+    answer = pipe.ask(q)
+    assert answer.write_id is not None
+
+    def tampered(self: AuditLog, **kwargs: object) -> None:
+        raise AuditTampered("entry 3 does not match its hash")
+
+    monkeypatch.setattr(AuditLog, "record", tampered)
+    with pytest.raises(AuditNotWritten, match="TAMPERED WITH"):
+        pipe.confirm(answer.write_id)
+    assert _city(shop, 2) == "Paris"

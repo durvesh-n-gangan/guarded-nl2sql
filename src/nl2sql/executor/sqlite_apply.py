@@ -36,7 +36,7 @@ from pathlib import Path
 
 from nl2sql import gate
 from nl2sql.executor.db_state import snapshot_connection
-from nl2sql.executor.sqlite_auth import foreign_key_neighbours, policy_for
+from nl2sql.executor.sqlite_auth import foreign_key_neighbours, policy_for, refusal_reason
 from nl2sql.executor.sqlite_read import schema_of
 from nl2sql.executor.sqlite_write import (
     DryRunResult,
@@ -216,7 +216,7 @@ def apply(
                 if _run_timed(con, current.sql, timeout_s):
                     raise WriteRefused(f"time limit of {timeout_s:g}s exceeded")
             except sqlite3.Error as exc:
-                reason = authorizer.denied[0] if authorizer.denied else str(exc)
+                reason = refusal_reason(authorizer.denied, exc)
                 raise WriteRefused(reason) from exc
             finally:
                 con.set_authorizer(None)

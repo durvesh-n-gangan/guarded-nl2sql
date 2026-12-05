@@ -36,6 +36,7 @@ from nl2sql.executor.sqlite_auth import (
     ALLOWED_FUNCTIONS,
     ENGINE_LIMITS,
     AuthPolicy,
+    is_authorization_error,
     triggers_of,
 )
 from nl2sql.executor.tiers import Tier, assign_tier
@@ -162,7 +163,7 @@ def _execute(
     except sqlite3.Error as exc:  # ProgrammingError (e.g. two statements) included
         if stopped.is_set():
             raise ReadRefused(f"time limit of {timeout_s:g}s exceeded") from exc
-        if denied:
+        if denied and is_authorization_error(exc):
             raise ReadRefused(denied[0]) from exc
         raise ReadRefused(str(exc)) from exc
     finally:

@@ -22,7 +22,7 @@ function show(a){out.replaceChildren();
  else if(a.kind==='confirm'){out.append(el('p',a.text));
   const b=el('button',a.typed_confirmation?'Confirm (type the table name)':'Apply this change');
   b.onclick=async()=>{b.disabled=true;n.disabled=true;const typed=a.typed_confirmation?prompt('Type the table name '+a.typed_confirmation):null;
-   const [s,r]=await post('/api/confirm',{write_id:a.write_id,typed});out.append(el('p',s===200?'Done.':'Refused: '+r.detail));};
+   const [s,r]=await post('/api/confirm',{write_id:a.write_id,typed});out.append(el('p',s===200?(r.warning?'Done, with a warning: '+r.warning:'Done.'):'Refused: '+r.detail));};
   const n=el('button','Cancel');n.onclick=async()=>{b.disabled=true;n.disabled=true;await post('/api/decline',{write_id:a.write_id});out.append(el('p','Cancelled.'));};
   out.append(b,n);}
  else out.append(el('p',(a.kind==='clarify'?'Question back: ':a.kind==='refuse'?'Cannot answer: ':'Refused: ')+a.text));

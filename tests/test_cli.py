@@ -176,3 +176,26 @@ def test_a_read_with_warnings_is_not_kept_as_an_example(shop: Path, tmp_path: Pa
     q = "How many customers are in 'Rome'?"
     _, out = run(shop, tmp_path, [], f"{q}\n:remember\n:quit\n", {q: COUNT})
     assert "No answered read to keep." in out
+
+
+def test_an_audit_failure_after_a_commit_is_reported_as_done(
+    shop: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from nl2sql.executor.audit import AuditLog
+
+    real = AuditLog.record
+
+    def record(self: AuditLog, **kwargs: object) -> object:
+        if kwargs.get("outcome") in ("confirmed", "undone"):
+            raise OSError("disk full")
+        return real(self, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(AuditLog, "record", record)
+    q = "Move Bo to Paris"
+    code, out = run(shop, tmp_path, [], f"{q}\nyes\n:undo\nyes\n:quit\n", {q: MOVE})
+    assert code == 0
+    assert "Refused" not in out
+    assert "Cannot undo" not in out
+    assert "Done, with a warning" in out
+    assert "Undone, with a warning" in out
+    assert _city(shop) == "Lyon"

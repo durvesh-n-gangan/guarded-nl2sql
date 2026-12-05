@@ -308,3 +308,19 @@ def triggers_of(con: sqlite3.Connection) -> frozenset[str]:
     """The database's own trigger names (run before the authorizer is installed)."""
     rows = con.execute("select name from main.sqlite_master where type = 'trigger'").fetchall()
     return frozenset(str(r[0]).lower() for r in rows)
+
+
+def is_authorization_error(exc: Exception) -> bool:
+    """SQLite's own wording when the authorizer denied something: "not authorized", or
+    "access to ... is prohibited" for a denied column read."""
+    message = str(exc)
+    return "not authorized" in message or "is prohibited" in message
+
+
+def refusal_reason(denied: list[str], exc: Exception) -> str:
+    """Why a statement was refused: the authorizer's own reason when the engine's error is an
+    authorization error, otherwise the engine's error itself, so a constraint failure is not
+    reported as an unrelated earlier denial (phase 2 review)."""
+    if denied and is_authorization_error(exc):
+        return denied[0]
+    return str(exc)

@@ -5,6 +5,8 @@ transpiled first."""
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
+import pytest
+
 from nl2sql.pipeline import MysqlBackend, Pipeline
 
 from .conftest import Connect
@@ -78,3 +80,29 @@ def test_a_mysql_schema_preview_is_never_called_a_no_op(
     backend = MysqlBackend(env, mysql_db("shop"))
     sql = "CREATE INDEX ix_city ON customers (city)"
     assert not backend.effect(sql, backend.dry(sql)).changes_nothing
+
+
+def test_starting_the_mysql_backend_sweeps_stale_scratch_copies(
+    env: dict[str, str], mysql_db: Callable[[str], str], as_tier: Connect,
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:  # fmt: skip
+    import nl2sql.executor.mysql_apply as mysql_apply
+
+    backend = MysqlBackend(env, mysql_db("shop"))
+    stale = "nl2sql_scratch_1000000000_0123456789ab"
+    admin = as_tier("admin", "")
+    with admin.cursor() as cur:
+        cur.execute(f"create database `{stale}`")
+    backend.self_test()
+    with admin.cursor() as cur:
+        cur.execute("select count(*) from information_schema.schemata where schema_name = %s",
+                    (stale,))  # fmt: skip
+        assert cur.fetchone()[0] == 0
+
+    def broken(env: dict[str, str]) -> list[str]:
+        raise RuntimeError("no admin account")
+
+    monkeypatch.setattr(mysql_apply, "sweep_scratch", broken)
+    with caplog.at_level("WARNING", logger="nl2sql.pipeline"):
+        backend.self_test()  # a failed sweep does not stop the start
+    assert "scratch sweep failed" in caplog.text

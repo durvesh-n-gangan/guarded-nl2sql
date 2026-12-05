@@ -23,7 +23,7 @@ import time
 from pathlib import Path
 
 from nl2sql.executor.db_state import DbState, snapshot_connection
-from nl2sql.executor.sqlite_auth import ALLOWED_FUNCTIONS, ENGINE_LIMITS
+from nl2sql.executor.sqlite_auth import ALLOWED_FUNCTIONS, ENGINE_LIMITS, is_authorization_error
 
 S = sqlite3
 _ALLOWED_ANYWHERE = frozenset({S.SQLITE_SELECT, S.SQLITE_RECURSIVE, S.SQLITE_READ})
@@ -132,7 +132,7 @@ def _run(con: sqlite3.Connection, sql: str, deadline: float, timeout_s: float) -
     try:
         con.execute(sql).fetchall()
     except sqlite3.Error as exc:
-        if denied:
+        if denied and is_authorization_error(exc):
             raise ScratchRefused(denied[0]) from exc
         if timed_out:
             raise ScratchRefused(f"time limit of {timeout_s:g}s exceeded") from exc

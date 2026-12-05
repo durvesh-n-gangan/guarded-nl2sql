@@ -36,7 +36,7 @@ from nl2sql.data.fk_infer import Candidate, declares_keys, infer_sqlite
 from nl2sql.data.key_store import KeyStore, apply_confirmed
 from nl2sql.data.schema_text import Table, read_schema, render
 from nl2sql.data.value_match import ValueIndex, with_matches
-from nl2sql.executor.audit import AuditLog, summary_of
+from nl2sql.executor.audit import AuditLog, AuditTampered, summary_of
 from nl2sql.executor.sqlite_apply import Applied, UndoRecord, apply, undo
 from nl2sql.executor.sqlite_read import (
     ReadRefused,
@@ -61,6 +61,25 @@ class Model(Protocol):
 
 class ConfirmationNeeded(Exception):
     """A destructive change: the user must type the table name to confirm."""
+
+
+def _audit_problem(exc: Exception) -> str:
+    """What went wrong with the audit log, in words: a broken hash chain (someone edited or
+    cut the log) is named as possible tampering, never as a routine write failure."""
+    if isinstance(exc, AuditTampered):
+        return f"the audit log may have been TAMPERED WITH (its hash chain is broken): {exc}"
+    return f"the audit log could not be written: {exc}"
+
+
+class AuditNotWritten(RuntimeError):
+    """The change was committed (or undone) but its audit entry could not be written. Raised,
+    never swallowed: a missing entry is what tampering looks like, so the user must know;
+    the message says the change itself stands (phase 2 review). ``applied`` is the confirmed
+    change (None after an undo); its undo record is kept."""
+
+    def __init__(self, message: str, applied: Any = None) -> None:
+        super().__init__(message)
+        self.applied = applied
 
 
 @dataclass(frozen=True)
@@ -185,6 +204,19 @@ class MysqlBackend:
                 raise SelfTestFailed(f"the read account could run {sql!r}: not refused")
         finally:
             con.close()
+        self._sweep()
+
+    def _sweep(self) -> None:
+        """Drop scratch copies a killed schema preview left behind (they hold a copy of every
+        table). A failure is logged and does not stop the start: it changes nothing."""
+        import logging
+
+        from nl2sql.executor.mysql_apply import sweep_scratch
+
+        try:
+            sweep_scratch(self.env)
+        except Exception as exc:  # noqa: BLE001 - housekeeping only
+            logging.getLogger(__name__).warning("scratch sweep failed: %r", str(exc))
 
     def tables(self) -> tuple[Table, ...]:
         from nl2sql.data.context import read_schema_mysql
@@ -431,18 +463,24 @@ class Pipeline:
         try:
             applied = self.backend.apply(pending.preview, typed, self.backups)
         except Exception as exc:
-            self.audit.record(question=pending.question, candidates=list(pending.candidates),
-                              chosen_sql=pending.sql, kind="write", tier=tier, outcome="refused",
-                              detail=str(exc))  # fmt: skip
+            self._record_refusal(exc, question=pending.question,
+                                 candidates=list(pending.candidates), chosen_sql=pending.sql,
+                                 kind="write", tier=tier, outcome="refused",
+                                 detail=str(exc))  # fmt: skip
             raise
         finally:
             self._index, self._inferred = None, None  # values may have changed
         self._pending.clear()  # every other preview is stale now; the executor would refuse it
         self._undo.append((applied.undo, pending, int(applied.tier)))
-        self.audit.record(question=pending.question, candidates=list(pending.candidates),
-                          chosen_sql=pending.sql, kind="write", tier=int(applied.tier),
-                          outcome="confirmed",
-                          diff=self.backend.summary(pending.preview))  # fmt: skip
+        diff = self.backend.summary(pending.preview)
+        try:
+            self.audit.record(question=pending.question, candidates=list(pending.candidates),
+                              chosen_sql=pending.sql, kind="write", tier=int(applied.tier),
+                              outcome="confirmed", diff=diff)  # fmt: skip
+        except Exception as exc:
+            raise AuditNotWritten(
+                f"the change was applied and can be undone, but {_audit_problem(exc)}", applied
+            ) from exc
         return applied
 
     def decline(self, write_id: str) -> None:
@@ -463,16 +501,27 @@ class Pipeline:
         try:
             self.backend.undo(record)
         except Exception as exc:
-            self.audit.record(question=pending.question, candidates=[], chosen_sql=pending.sql,
-                              kind="undo", tier=tier, outcome="refused",
-                              detail=str(exc))  # fmt: skip
+            self._record_refusal(exc, question=pending.question, candidates=[],
+                                 chosen_sql=pending.sql, kind="undo", tier=tier,
+                                 outcome="refused", detail=str(exc))  # fmt: skip
             raise
         finally:
             self._index, self._inferred = None, None
         self._undo.pop()
         self._pending.clear()
-        self.audit.record(question=pending.question, candidates=[], chosen_sql=pending.sql,
-                          kind="undo", tier=tier, outcome="undone")  # fmt: skip
+        try:
+            self.audit.record(question=pending.question, candidates=[], chosen_sql=pending.sql,
+                              kind="undo", tier=tier, outcome="undone")  # fmt: skip
+        except Exception as exc:
+            raise AuditNotWritten(f"the change was undone, but {_audit_problem(exc)}") from exc
+
+    def _record_refusal(self, refusal: Exception, **entry: Any) -> None:
+        """Audit a refusal (nothing was changed). If the audit write fails too, the refusal
+        is still what the caller sees, with the audit failure added as a note."""
+        try:
+            self.audit.record(**entry)
+        except Exception as exc:  # noqa: BLE001 - the refusal must not be replaced
+            refusal.add_note(f"the audit log could not be written: {exc}")
 
     def decide_key(self, candidate: Candidate, *, confirmed: bool) -> None:
         self.keys.record(candidate, confirmed=confirmed)

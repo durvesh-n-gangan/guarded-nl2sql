@@ -5,7 +5,8 @@
   every table and the foreign keys between them (made by the admin account; triggers are not
   copied, so none can fire), the statement runs there as the destructive tier's account, the
   structures are compared, and the scratch database is always dropped (a failed drop is
-  logged with the database's name).
+  logged with the database's name). Its name carries its creation time, and
+  ``sweep_scratch`` (run when the MySQL backend starts) drops copies a hard kill left.
 - ``undo_mysql`` (PLAN.md §4.5b "Undo as in §4.5"): a row change is undone by inverse
   statements built from the exact values read inside the apply transaction (never from
   model SQL), run as the ``ddl`` account with the touched rows locked; it commits only if the
@@ -29,9 +30,11 @@ import datetime as dt
 import hashlib
 import logging
 import os
+import re
 import secrets
 import subprocess
 import tempfile
+import time
 from collections import Counter
 from collections.abc import Iterator
 from dataclasses import dataclass, field
@@ -193,22 +196,64 @@ def _copy_foreign_keys(cur: Any, database: str, scratch: str, tables: frozenset[
         )
 
 
-def _drop_scratch(admin: Any, scratch: str) -> None:
+_SCRATCH = re.compile(r"nl2sql_scratch_(?:(\d{10})_)?[0-9a-f]{12}")
+
+
+def scratch_name() -> str:
+    """A fresh scratch database name carrying its creation time (unix seconds), so a sweep
+    can tell a copy left by a killed preview from one a running preview still uses."""
+    return f"nl2sql_scratch_{int(time.time())}_{secrets.token_hex(6)}"
+
+
+def sweep_scratch(env: dict[str, str], *, older_than_s: float = 3600.0) -> list[str]:
+    """Drop scratch databases a hard kill left behind (phase 2 review): every name of the
+    scratch form older than ``older_than_s``, and every name of the form used before the
+    time was recorded. Returns the names dropped; one that cannot be dropped is logged.
+    Accepted: an old-format name has no age, so a preview still running in a process of an
+    older build would lose its copy (and fail, changing nothing); project databases cannot
+    take these names (mysql_setup._check_name)."""
+    cutoff = time.time() - older_than_s
+    admin = connect("admin", env)
+    dropped: list[str] = []
+    try:
+        with admin.cursor() as cur:
+            cur.execute(
+                "select schema_name from information_schema.schemata "
+                "where schema_name like 'nl2sql\\_scratch\\_%'"
+            )
+            names = sorted(str(r[0]) for r in cur.fetchall())
+        for name in names:
+            match = _SCRATCH.fullmatch(name)
+            if match is None or (match.group(1) and int(match.group(1)) > cutoff):
+                continue
+            if _drop_scratch(admin, name):
+                dropped.append(name)
+    finally:
+        admin.close()
+    if dropped:
+        _log.warning("dropped %d scratch database(s) left by an interrupted preview: %s",
+                     len(dropped), ", ".join(dropped))  # fmt: skip
+    return dropped
+
+
+def _drop_scratch(admin: Any, scratch: str) -> bool:
     """Drop the scratch database. A failure must not hide the preview's own result or error,
     so it is logged (with the name, to drop it by hand) instead of raised."""
     try:
         with admin.cursor() as cur:
             cur.execute(f"drop database if exists {_bq(scratch)}")
+        return True
     except Exception as exc:  # noqa: BLE001 - cleanup in a finally block
         _log.warning("scratch database %s could not be dropped (%r); drop it by hand",
                      scratch, str(exc))  # fmt: skip
+        return False
 
 
 def preview_schema_mysql(env: dict[str, str], database: str, sql: str) -> MySQLSchemaPreview:
     schema, decision = _check(env, database, sql)
     if decision.kind != "schema" and decision.schema_action != "truncate":
         raise MySQLRefused("this is a row change; preview it with the row dry run")
-    scratch = f"nl2sql_scratch_{secrets.token_hex(6)}"
+    scratch = scratch_name()
     counts: dict[str, int] = {}
     admin = connect("admin", env)
     try:
@@ -254,8 +299,9 @@ def preview_schema_mysql(env: dict[str, str], database: str, sql: str) -> MySQLS
 
 def backup_mysql(env: dict[str, str], database: str, folder: Path) -> Path:
     """``mysqldump`` into a private file; the password never appears on a command line."""
-    folder.mkdir(parents=True, exist_ok=True, mode=0o700)
-    os.chmod(folder, 0o700)
+    if not folder.exists():  # a folder the user already has keeps its own permissions
+        folder.mkdir(parents=True, mode=0o700)
+        os.chmod(folder, 0o700)  # mkdir's mode is reduced by the umask
     stamp = dt.datetime.now(dt.UTC).strftime("%Y%m%dT%H%M%S%fZ")
     target = folder / f"{database}-{stamp}.sql"
     fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)

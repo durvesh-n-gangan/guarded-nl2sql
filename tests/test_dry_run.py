@@ -251,3 +251,21 @@ def test_a_key_delete_that_cascades_into_many_rows_is_destructive(clinic: Path) 
 
 def test_a_small_cascade_stays_tier_two(clinic: Path) -> None:
     assert dry_run(clinic, "delete from appointments where id = 2").tier is Tier.CHANGE
+
+
+def test_the_refusal_reason_is_the_denial_only_for_an_authorization_error() -> None:
+    # Phase 2 review (LOW): any engine error was reported as the first authorizer denial.
+    import sqlite3 as s
+
+    from nl2sql.executor.sqlite_auth import refusal_reason as _refusal_reason
+
+    denied = ["reading main.secret is not allowed"]
+    assert _refusal_reason(denied, s.DatabaseError("not authorized")) == denied[0]
+    assert (
+        _refusal_reason(denied, s.DatabaseError("access to main.secret.x is prohibited"))
+        == (denied[0])
+    )
+    assert _refusal_reason(denied, s.IntegrityError("UNIQUE constraint failed: t.id")) == (
+        "UNIQUE constraint failed: t.id"
+    )
+    assert _refusal_reason([], s.DatabaseError("not authorized")) == "not authorized"

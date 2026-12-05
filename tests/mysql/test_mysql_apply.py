@@ -367,3 +367,92 @@ def test_foreign_key_rules_are_copied_to_the_scratch_copy(
     con.commit()
     with pytest.raises(MySQLRefused, match="foreign key"):
         preview_schema_mysql(env, db, "alter table parts drop column a")
+
+
+def test_stale_scratch_databases_are_swept_and_fresh_ones_kept(
+    env: dict[str, str], as_tier: Connect, mysql_db: Build
+) -> None:
+    # Phase 2 review (LOW): a hard kill during a preview left its scratch copy behind.
+    import time
+
+    from nl2sql.executor.mysql_apply import scratch_name, sweep_scratch
+
+    mysql_db("shop")  # so the fixture's connections exist
+    fresh = scratch_name()
+    stale = f"nl2sql_scratch_{int(time.time()) - 7200}_0123456789ab"
+    old_style = "nl2sql_scratch_abcdef012345"
+    lookalike = "nl2sql_scratch_x"  # the scratch prefix, but not the full form: kept
+    admin = as_tier("admin", "")
+    with admin.cursor() as cur:
+        for name in (fresh, stale, old_style, lookalike):
+            cur.execute(f"create database `{name}`")
+    try:
+        dropped = sweep_scratch(env, older_than_s=3600)
+        assert sorted(dropped) == sorted([stale, old_style])
+        with admin.cursor() as cur:
+            cur.execute(
+                "select schema_name from information_schema.schemata "
+                "where schema_name like 'nl2sql\\_scratch\\_%'"
+            )
+            left = {r[0] for r in cur.fetchall()}
+        assert fresh in left
+        assert lookalike in left
+        assert stale not in left
+        assert old_style not in left
+    finally:
+        with admin.cursor() as cur:
+            for name in (fresh, stale, old_style, lookalike):
+                cur.execute(f"drop database if exists `{name}`")
+
+
+def test_the_admin_option_file_survives_hash_quote_and_backslash(
+    env: dict[str, str], tmp_path: Path
+) -> None:
+    import subprocess
+
+    from nl2sql.executor.mysql_apply import _admin_options
+
+    tricky = {**env, "NL2SQL_MYSQL_ADMIN_PASSWORD": 'a#b"c\\d e;f'}
+    with _admin_options(tricky) as opt:
+        out = subprocess.run(  # noqa: S603 - fixed program
+            ["/usr/local/mysql/bin/my_print_defaults", f"--defaults-file={opt}", "--show", "client"],
+            capture_output=True, text=True, check=True,
+        ).stdout  # fmt: skip
+    assert '--password=a#b"c\\d e;f' in out.splitlines()
+    with (
+        pytest.raises(MySQLRefused, match="line breaks"),
+        _admin_options({**env, "NL2SQL_MYSQL_ADMIN_PASSWORD": "a\nb"}),
+    ):
+        pass
+
+
+def test_a_backup_that_times_out_is_refused_and_leaves_no_file(
+    env: dict[str, str], mysql_db: Build, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import subprocess
+
+    from nl2sql.executor import mysql_apply
+
+    def slow(*args: object, **kwargs: object) -> None:
+        raise subprocess.TimeoutExpired("mysqldump", 120)
+
+    monkeypatch.setattr("nl2sql.executor.mysql_apply.subprocess.run", slow)
+    folder = tmp_path / "backups"
+    with pytest.raises(MySQLRefused, match="did not finish"):
+        mysql_apply.backup_mysql(env, mysql_db("shop"), folder)
+    assert list(folder.iterdir()) == []
+
+
+def test_an_existing_backup_folder_keeps_its_permissions(
+    env: dict[str, str], mysql_db: Build, tmp_path: Path
+) -> None:
+    from nl2sql.executor.mysql_apply import backup_mysql
+
+    folder = tmp_path / "mine"
+    folder.mkdir(mode=0o750)
+    folder.chmod(0o750)
+    backup = backup_mysql(env, mysql_db("shop"), folder)
+    assert stat.S_IMODE(folder.stat().st_mode) == 0o750
+    assert stat.S_IMODE(backup.stat().st_mode) == 0o600
+    new = backup_mysql(env, mysql_db("shop"), tmp_path / "new" / "inner")
+    assert stat.S_IMODE(new.parent.stat().st_mode) == 0o700

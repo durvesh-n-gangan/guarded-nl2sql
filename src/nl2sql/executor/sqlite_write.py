@@ -39,7 +39,12 @@ from pathlib import Path
 
 from nl2sql import gate
 from nl2sql.executor.db_state import SchemaEntry, snapshot_connection
-from nl2sql.executor.sqlite_auth import ENGINE_LIMITS, foreign_key_neighbours, policy_for
+from nl2sql.executor.sqlite_auth import (
+    ENGINE_LIMITS,
+    foreign_key_neighbours,
+    policy_for,
+    refusal_reason,
+)
 from nl2sql.executor.sqlite_read import schema_of
 from nl2sql.executor.tiers import DeleteBudget, Tier, assign_tier, escalate_tables
 
@@ -310,7 +315,7 @@ def dry_run(
                 if _run_timed(con, decision.sql, timeout_s):
                     raise WriteRefused(f"time limit of {timeout_s:g}s exceeded")
             except sqlite3.Error as exc:
-                reason = authorizer.denied[0] if authorizer.denied else str(exc)
+                reason = refusal_reason(authorizer.denied, exc)
                 if "_nl2sql_log" in reason:  # never show the executor's internal trigger names
                     reason = "the change log could not record this statement"
                 raise WriteRefused(reason) from exc
