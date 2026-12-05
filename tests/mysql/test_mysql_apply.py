@@ -456,3 +456,72 @@ def test_an_existing_backup_folder_keeps_its_permissions(
     assert stat.S_IMODE(backup.stat().st_mode) == 0o600
     new = backup_mysql(env, mysql_db("shop"), tmp_path / "new" / "inner")
     assert stat.S_IMODE(new.parent.stat().st_mode) == 0o700
+
+
+def test_a_table_with_generated_columns_can_be_previewed(
+    env: dict[str, str], as_tier: Connect, mysql_db: Build
+) -> None:
+    # Slice 2.8 review (LOW): `insert ... select *` cannot fill generated columns, so the
+    # scratch copy failed with a raw MySQL error.
+    db = mysql_db("shop")
+    con = as_tier("admin", db)
+    with con.cursor() as cur:
+        cur.execute(
+            "create table prices (id int primary key, net decimal(8,2), "
+            "gross decimal(8,2) as (net * 1.2) stored, label varchar(20) as (concat('p', id)), "
+            "added timestamp default current_timestamp)"
+        )
+        cur.execute("insert into prices (id, net) values (1, 10), (2, 20)")
+    con.commit()
+    preview = preview_schema_mysql(env, db, "alter table prices add column note varchar(10)")
+    assert preview.schema_changes == ("table prices changed",)
+    lost = preview_schema_mysql(env, db, "drop table prices")
+    assert lost.rows_lost["prices"] == 2
+
+
+def test_a_copy_that_outlives_its_time_budget_is_refused_and_cleaned_up(
+    env: dict[str, str], as_tier: Connect, mysql_db: Build
+) -> None:
+    # Slice 2.8 review (LOW): the copy step had no time limit. Another session's row locks
+    # make the copy wait; the preview gives up after its budget instead of hanging.
+    import time
+
+    db = mysql_db("shop")
+    holder = as_tier("admin", db)
+    holder.begin()
+    with holder.cursor() as cur:
+        cur.execute("select * from customers for update")
+    start = time.monotonic()
+    try:
+        with pytest.raises(MySQLRefused, match="copying the tables"):
+            preview_schema_mysql(env, db, "drop table audit_log", copy_timeout_s=1.0)
+    finally:
+        holder.rollback()
+    assert time.monotonic() - start < 15
+    leftover = scalar(
+        as_tier,
+        db,
+        "select count(*) from information_schema.schemata where schema_name like 'nl2sql_scratch_%'",
+    )
+    assert leftover == 0
+
+
+def test_odd_column_names_and_invisible_columns_are_copied(
+    env: dict[str, str], as_tier: Connect, mysql_db: Build
+) -> None:
+    from nl2sql.executor.mysql_apply import _stored_columns
+
+    db = mysql_db("shop")
+    con = as_tier("admin", db)
+    with con.cursor() as cur:
+        cur.execute(
+            "create table odd (id int primary key, `we``ird col` varchar(10), "
+            "hidden int invisible, twice int as (id * 2))"
+        )
+        cur.execute("insert into odd (id, `we``ird col`, hidden) values (1, 'a', 7), (2, 'b', 8)")
+        assert _stored_columns(cur, db, "odd") == ["id", "we`ird col", "hidden"]
+    con.commit()
+    # A NOT NULL change fails on the scratch copy if a copied value were NULL.
+    preview = preview_schema_mysql(env, db, "alter table odd modify hidden int not null")
+    assert preview.schema_changes == ("table odd changed",)
+    assert preview_schema_mysql(env, db, "drop table odd").rows_lost["odd"] == 2

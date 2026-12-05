@@ -3,7 +3,8 @@
 - ``preview_schema_mysql``: DDL commits implicitly in MySQL (slice 0.4), so a schema change is
   previewed on a scratch copy: a fresh ``nl2sql_scratch_<random>`` database gets a copy of
   every table and the foreign keys between them (made by the admin account; triggers are not
-  copied, so none can fire), the statement runs there as the destructive tier's account, the
+  copied, so none can fire; generated columns are recomputed, not copied; the copy has a time
+  budget), the statement runs there as the destructive tier's account, the
   structures are compared, and the scratch database is always dropped (a failed drop is
   logged with the database's name). Its name carries its creation time, and
   ``sweep_scratch`` (run when the MySQL backend starts) drops copies a hard kill left.
@@ -249,7 +250,23 @@ def _drop_scratch(admin: Any, scratch: str) -> bool:
         return False
 
 
-def preview_schema_mysql(env: dict[str, str], database: str, sql: str) -> MySQLSchemaPreview:
+def _stored_columns(cur: Any, database: str, table: str) -> list[str]:
+    """The columns a copy must fill, in table order: every column except generated ones
+    (MySQL refuses values for those and computes them itself). A default expression such as
+    CURRENT_TIMESTAMP is not a generated column and is copied."""
+    cur.execute(
+        "select column_name from information_schema.columns "
+        "where table_schema = %s and lower(table_name) = %s "
+        "and (generation_expression is null or generation_expression = '') "
+        "order by ordinal_position",
+        (database, table),
+    )
+    return [str(r[0]) for r in cur.fetchall()]
+
+
+def preview_schema_mysql(
+    env: dict[str, str], database: str, sql: str, *, copy_timeout_s: float = 30.0
+) -> MySQLSchemaPreview:
     schema, decision = _check(env, database, sql)
     if decision.kind != "schema" and decision.schema_action != "truncate":
         raise MySQLRefused("this is a row change; preview it with the row dry run")
@@ -260,13 +277,33 @@ def preview_schema_mysql(env: dict[str, str], database: str, sql: str) -> MySQLS
         with admin.cursor() as cur:
             cur.execute(f"create database {_bq(scratch)}")
             cur.execute("set session foreign_key_checks = 0")
+            # The copy has one time budget: each INSERT ... SELECT that outlives what is left
+            # is stopped (KILL QUERY from a second connection, as for writes), and CREATE
+            # TABLE LIKE waits for a metadata lock at most lock_wait_timeout; either way the
+            # preview is refused instead of hanging (slice 2.8 review).
+            cur.execute(f"set session lock_wait_timeout = {max(1, int(copy_timeout_s))}")
+            deadline = time.monotonic() + copy_timeout_s
             for table in sorted(schema.gate.tables):
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    raise MySQLRefused(
+                        f"copying the tables for the preview took longer than "
+                        f"{copy_timeout_s:g}s; nothing was changed"
+                    )
                 cur.execute(
                     f"create table {_bq(scratch)}.{_bq(table)} like {_bq(database)}.{_bq(table)}"
                 )
+                cols = ", ".join(_bq(c) for c in _stored_columns(cur, database, table))
                 src, dst = f"{_bq(database)}.{_bq(table)}", f"{_bq(scratch)}.{_bq(table)}"
-                cur.execute(f"insert into {dst} select * from {src}")  # noqa: S608
-                counts[table] = int(cur.rowcount)
+                copy = f"insert into {dst} ({cols}) select {cols} from {src}"  # noqa: S608
+                try:
+                    _run_with_deadline(env, admin, copy, left)
+                except MySQLRefused as exc:
+                    raise MySQLRefused(
+                        f"copying the tables for the preview failed ({str(exc)[:200]}); "
+                        "nothing was changed"
+                    ) from exc
+                counts[table] = int(admin.affected_rows())
             _copy_foreign_keys(cur, database, scratch, schema.gate.tables)
             admin.commit()
             before = _structure(cur, scratch)
