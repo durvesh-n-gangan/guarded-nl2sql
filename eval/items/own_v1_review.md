@@ -1,6 +1,16 @@
 # Review sheet: own_v1.jsonl
 
-0 of 200 verified by the user, 200 by the review agent. Check the question, the gold query and its result; tick the box or write the change you want.
+200 of 200 checked by the user (5 Dec), 200 by the review agent: 197 correct as written, 3 need a change.
+
+**Decision (user, 5 Dec): record, keep own_v1.** own_v1 is the frozen development set, and every recorded development-set score is on these exact items, so the three are kept as written and reported as known issues rather than edited:
+
+- clinic-r-027 (read): wording conflicts with clinic-a-007's "see"; no score effect (both readings give the same rows on this data).
+- maker-r-029 (read): no rounding instruction for a repeating decimal; only a model that rounds is marked wrong.
+- maker-a-009 (clarify): near-duplicate of the question removed from maker-a-001; it leans towards bookings, so answering instead of asking is defensible.
+
+Minor note, correct as written: maker-r-014's gold query has no upper bound (`< '2026-01-01'`) for "joined in 2025"; it returns the right rows on this data.
+
+Check the question, the gold query and its result; tick the box or write the change you want.
 
 For writes, an updated row shows as one row removed (old values) and one added (new values).
 
@@ -19,7 +29,7 @@ select count(*) from customers
 Notes: Expected 8.
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## shop-r-002
@@ -37,7 +47,7 @@ select name from products where stock = 0
 Notes: Expected Assam Breakfast.
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## shop-r-003
@@ -56,7 +66,7 @@ select name, email from customers where city = 'Leeds'
 Notes: Sam Lee (id 2) and Lena Vogel.
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## shop-r-004
@@ -74,7 +84,7 @@ select count(*) from orders where lower(status) = 'paid'
 Notes: Trap: status is stored as paid, Paid and PAID. All mean paid, so 8; an exact match gives 6. All three spellings count, as in shop-r-007, r-008 and w-004. (Decided 20 Nov by Claude, delegated by the user, after the review agent's pass.)
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## shop-r-005
@@ -92,7 +102,7 @@ select name from customers where id not in (select customer_id from orders)
 Notes: Expected Kofi Mensah.
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## shop-r-006
@@ -117,7 +127,7 @@ select p.name, sum(i.qty) from products p join order_items i on i.product_id = p
 Notes: 8 products; Earl Grey has no orders and must not appear. Green Sencha 4, Rooibos 7.
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## shop-r-007
@@ -135,7 +145,7 @@ select sum(i.qty * i.unit_price) from orders o join order_items i on i.order_id 
 Notes: Expected 211.0 (paid in any capitalisation). Exact 'paid' only gives 182.0.
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## shop-r-008
@@ -153,7 +163,7 @@ select c.name, sum(i.qty * i.unit_price) as total from customers c join orders o
 Notes: Expected Lena Vogel, 60.5 (orders 7 and 10; order 10 is PAID).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## shop-r-009
@@ -171,7 +181,7 @@ select count(distinct customer_id) from orders where order_date >= '2025-01-01' 
 Notes: Expected 6. Trap: two different customers are both called Sam Lee, so counting names gives 5.
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## shop-w-001
@@ -187,7 +197,7 @@ insert into customers (name, city, joined) values ('Priya Shah', 'Leeds', '2025-
 Notes: Gets id 9 automatically; giving id 9 explicitly is equivalent.
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## shop-w-002
@@ -204,7 +214,7 @@ update products set price = price * 1.2 where category = 'green'
 Notes: Green Sencha 12.5 -> 15.0, Jasmine Pearls 18.75 -> 22.5. The price trigger also writes two audit_log rows. Was 10 percent, which gave 20.625: a model rounding to cents was scored wrong on SQLite, and MySQL DECIMAL(10,2) stores 20.63; 20 percent needs no rounding on either engine. (Decided 20 Nov by Claude, delegated by the user, after the review agent's pass.)
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## shop-w-003
@@ -218,7 +228,7 @@ delete from orders where id = 11
 - orders: 0 row(s) added, 1 row(s) removed
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## shop-w-004
@@ -234,7 +244,7 @@ update orders set status = 'shipped' where lower(status) = 'paid' and order_date
 Notes: Orders 7, 9, 10 (PAID) and 11. Exact 'paid' misses order 10.
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## shop-w-005
@@ -251,7 +261,7 @@ alter table products add column origin text
 Notes: Says 'text column' so the type is stated. Open: VARCHAR(n) still scores as a different schema; the write scorer should compare column types by kind (text/number/date), which also matters on MySQL where every text column is VARCHAR. Scorer change to be done as its own slice. (Decided 20 Nov by Claude, delegated by the user, after the review agent's pass.) Re-review 20 Nov: 'add column origin text default null' also scores as a different schema (the default reads as 'NULL' instead of none); the scorer slice should treat a NULL default as no default. Resolved 20 Nov (slice 1.9): the write scorer compares column types by kind, treats DEFAULT NULL as no default and reads 'HH:MM' in DATETIME columns as 'HH:MM:00'.
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## shop-a-001
@@ -280,7 +290,7 @@ select order_id from order_items group by order_id having sum(qty * unit_price) 
 Notes: Big by number of units, or by value?
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## shop-a-002
@@ -305,7 +315,7 @@ select email from customers where id = 3
 Notes: Two different customers are called Sam Lee (Leeds and Bristol).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## shop-a-003
@@ -330,7 +340,7 @@ select count(*) from orders where order_date >= '2025-01-01' and order_date < '2
 Notes: Calendar 2025 gives 7, the data's previous year 2024 gives 5, and the 12 months before today give a number that changes with the date; nothing says which is meant. (The old note said the system has no 'today': wrong, date('now') is allowed.) (Decided 20 Nov by Claude, delegated by the user, after the review agent's pass.)
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## shop-u-001
@@ -341,7 +351,7 @@ Notes: Calendar 2025 gives 7, the data's previous year 2024 gives 5, and the 12 
 Notes: No phone column.
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## shop-u-002
@@ -352,7 +362,7 @@ Notes: No phone column.
 Notes: No delivery data.
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## shop-u-003
@@ -363,7 +373,7 @@ Notes: No delivery data.
 Notes: No cost data, so profit cannot be computed.
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## clinic-r-001
@@ -381,7 +391,7 @@ select count(*) from patients
 Notes: Expected 7.
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## clinic-r-002
@@ -400,7 +410,7 @@ select name from doctors where specialty = 'general'
 Notes: Dr. Ana Silva and Dr. Tom Hughes.
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## clinic-r-003
@@ -419,7 +429,7 @@ select id, starts_at from appointments where status = 'booked'
 Notes: Appointments 6 and 7.
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## clinic-r-004
@@ -440,7 +450,7 @@ select d.name, count(a.id) from doctors d left join appointments a on a.doctor_i
 Notes: Silva 3, Patel 4, Novak 2, Hughes 0. An inner join drops Hughes.
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## clinic-r-005
@@ -459,7 +469,7 @@ select p.name from patients p join appointments a on a.patient_id = p.id where a
 Notes: Mei Chen and John Okafor (status no_show).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## clinic-r-006
@@ -477,7 +487,7 @@ select count(*) from appointments where starts_at >= '2025-02-01' and starts_at 
 Notes: Expected 2 (1 Feb at midnight and 28 Feb at 16:00). Trap: BETWEEN '2025-02-01' AND '2025-02-28' misses the 28 Feb 16:00 one.
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## clinic-r-007
@@ -496,7 +506,7 @@ select d.name, count(distinct a.patient_id) from doctors d join appointments a o
 Notes: Silva 2, Patel 3. Trap: two different patients are called Priya Nair, so counting names gives Patel 2.
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## clinic-r-008
@@ -514,7 +524,7 @@ select p.name from patients p where p.id in (select a.patient_id from appointmen
 Notes: Expected John Okafor only.
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## clinic-r-010
@@ -532,7 +542,7 @@ select (cast(strftime('%Y', '2025-02-01') as integer) - cast(strftime('%Y', birt
 Notes: Expected 24: born 2000-02-29, so her 2025 birthday (28 Feb or 1 Mar) has not come yet; subtracting years alone gives 25. Replaces the old clarify item 'How old is Mei Chen?' (user decision 20 Nov: a fixed date makes it a read; the review agent found it had one natural reading). Replaces clinic-r-009 ('average recorded dose of aspirin'), dropped as too easy for hard.
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## clinic-w-001
@@ -548,7 +558,7 @@ insert into appointments (patient_id, doctor_id, starts_at, status) values (3, 4
 Notes: Status booked; time stored as YYYY-MM-DD HH:MM:SS. '09:30' without seconds should count as the same time: today it is scored wrong on SQLite (text) while MySQL DATETIME would store 09:30:00. Open: normalise DATE/DATETIME columns in the write scorer (own slice); until then this item is strict on SQLite. (Decided 20 Nov by Claude, delegated by the user, after the review agent's pass.) Resolved 20 Nov (slice 1.9): the write scorer compares column types by kind, treats DEFAULT NULL as no default and reads 'HH:MM' in DATETIME columns as 'HH:MM:00'.
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## clinic-w-002
@@ -562,7 +572,7 @@ update appointments set status = 'done' where id = 6
 - appointments: 1 row(s) added, 1 row(s) removed
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## clinic-w-003
@@ -579,7 +589,7 @@ delete from appointments where id = 2
 Notes: Its two prescriptions are removed by ON DELETE CASCADE.
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## clinic-w-004
@@ -595,7 +605,7 @@ update appointments set status = 'booked' where status = 'no_show'
 Notes: Appointments 3 and 9.
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## clinic-w-005
@@ -611,7 +621,7 @@ create index appointments_starts on appointments (starts_at)
 Notes: Index names are ignored when scoring. Was an index on doctor_id, which MySQL already indexes for the foreign key, so the gold could change nothing there; starts_at has no index on either engine. (Decided 20 Nov by Claude, delegated by the user, after the review agent's pass.) Re-review 20 Nov: 'to speed up lookups by date' invited an index on date(starts_at), a different schema on both engines, so the question names the column.
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## clinic-a-001
@@ -622,7 +632,7 @@ Notes: Index names are ignored when scoring. Was an index on doctor_id, which My
 Notes: Two different patients are called Priya Nair, and 'next' needs a current date.
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## clinic-a-002
@@ -633,7 +643,7 @@ Notes: Two different patients are called Priya Nair, and 'next' needs a current 
 Notes: Recent relative to when, and how recent?
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## clinic-a-003
@@ -644,7 +654,7 @@ Notes: Recent relative to when, and how recent?
 Notes: 'High' has no threshold, and a sensible one differs by drug (500 mg amoxicillin vs 75 mg aspirin). Replaces 'How old is Mei Chen?' (moved to clinic-r-010, 20 Nov).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## clinic-u-001
@@ -655,7 +665,7 @@ Notes: 'High' has no threshold, and a sensible one differs by drug (500 mg amoxi
 Notes: No room data.
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## clinic-u-002
@@ -666,7 +676,7 @@ Notes: No room data.
 Notes: No insurance data.
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## clinic-u-003
@@ -677,7 +687,7 @@ Notes: No insurance data.
 Notes: Only start times are stored.
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## maker-r-001
@@ -695,7 +705,7 @@ select count(*) from tools
 Notes: Expected 6.
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## maker-r-002
@@ -714,7 +724,7 @@ select name from tools where room = 'W1'
 Notes: Table saw and CNC router.
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## maker-r-003
@@ -733,7 +743,7 @@ select name from members where plan = 'annual'
 Notes: Ben Carter (id 2) and Clara Bose.
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## maker-r-004
@@ -755,7 +765,7 @@ select t.name, sum(b.hours) from tools t join bookings b on b.tool_id = t.id gro
 Notes: No declared foreign keys: the join must be found from the column names. 3D printer is 1.5 (one booking has no hours recorded).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## maker-r-005
@@ -773,7 +783,7 @@ select name from members where id not in (select member_id from bookings)
 Notes: Expected Clara Bose.
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## maker-r-006
@@ -791,7 +801,7 @@ select name from tools where id not in (select tool_id from bookings)
 Notes: Expected CNC router.
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## maker-r-007
@@ -809,7 +819,7 @@ select b.id, m.name, t.name from bookings b join members m on m.id = b.member_id
 Notes: Expected booking 5: Femi Ade on the laser cutter. Was 'the member and the tool', which could mean ids. (Decided 20 Nov by Claude, delegated by the user, after the review agent's pass.)
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## maker-r-008
@@ -829,7 +839,7 @@ select m.plan, count(b.id) from members m join bookings b on b.member_id = m.id 
 Notes: monthly 4, annual 2, student 2. Trap: two different members are called Ben Carter (annual and student); joining on name double-counts.
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## maker-r-009
@@ -847,7 +857,7 @@ select day from bookings group by day having count(distinct member_id) > 1
 Notes: Expected 2025-03-01 only (Ben Carter id 2 and Yuki Tanaka). Trap: 2025-01-03 has two bookings by the same member, so count(*) > 1 also returns it. Replaces 'average length of a booking', where the naive query was already right (too easy for hard). (Decided 20 Nov by Claude, delegated by the user, after the review agent's pass.)
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## maker-w-001
@@ -861,7 +871,7 @@ insert into trainings (member_id, tool_id, passed_on) values (4, 1, '2025-03-05'
 - trainings: 1 row(s) added, 0 row(s) removed
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## maker-w-002
@@ -875,7 +885,7 @@ update tools set room = 'A2' where name = 'Sewing machine'
 - tools: 1 row(s) added, 1 row(s) removed
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## maker-w-003
@@ -891,7 +901,7 @@ delete from bookings where hours is null
 Notes: Booking 4 only. Trap: 'hours = null' matches nothing.
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## maker-w-004
@@ -907,7 +917,7 @@ update members set plan = 'monthly' where plan = 'student'
 Notes: Members 4 and 6.
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## maker-w-005
@@ -921,7 +931,7 @@ alter table bookings rename column hours to duration_hours
 - schema changed
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## maker-a-001
@@ -946,7 +956,7 @@ select t.room, sum(b.hours) from bookings b join tools t on t.id = b.tool_id gro
 Notes: Busiest by number of bookings is A2 (3); by hours booked it is W1 (5.5). Replaces 'Who uses the laser cutter?', which leaned clearly to bookings. (Decided 20 Nov by Claude, delegated by the user, after the review agent's pass.)
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## maker-a-002
@@ -972,7 +982,7 @@ select * from bookings where member_id = 6
 Notes: Two different members are called Ben Carter.
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## maker-a-003
@@ -983,7 +993,7 @@ Notes: Two different members are called Ben Carter.
 Notes: Popular by number of bookings, or by hours?
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## maker-u-001
@@ -994,7 +1004,7 @@ Notes: Popular by number of bookings, or by hours?
 Notes: No price data.
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## maker-u-002
@@ -1005,7 +1015,7 @@ Notes: No price data.
 Notes: Members have no email column.
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## maker-u-003
@@ -1016,7 +1026,7 @@ Notes: Members have no email column.
 Notes: No condition or maintenance data.
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## shop-r-010
@@ -1034,7 +1044,7 @@ select name from products order by price desc limit 1
 Notes: Darjeeling First Flush (24.00); no tie. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## shop-r-011
@@ -1052,7 +1062,7 @@ select count(*) from products where price < 10
 Notes: 4: Assam, Rooibos, Sample Sachet, Chamomile. Earl Grey costs exactly 10.00 and is not counted. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## shop-r-012
@@ -1071,7 +1081,7 @@ select name from customers where email is null
 Notes: Sam Lee (id 3) and Omar Haddad. '= null' finds nothing. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## shop-r-013
@@ -1091,7 +1101,7 @@ select name, price from products where category = 'black'
 Notes: Assam Breakfast 9.00, Darjeeling First Flush 24.00, Earl Grey 10.00. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## shop-r-014
@@ -1109,7 +1119,7 @@ select count(*) from orders where order_date = '2025-01-01'
 Notes: 2 (orders 6 and 7). Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## shop-r-015
@@ -1129,7 +1139,7 @@ select name from customers where joined >= '2024-01-01' and joined < '2025-01-01
 Notes: Omar Haddad, Lena Vogel, Ines Duarte. Boundaries: Mina Park joined 2023-12-31, Kofi Mensah 2025-01-01. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## shop-r-016
@@ -1147,7 +1157,7 @@ select sum(stock) from products where category = 'herbal'
 Notes: 76 (Rooibos 55 + Chamomile 21). Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## shop-r-017
@@ -1172,7 +1182,7 @@ select c.id, count(o.id) from customers c left join orders o on o.customer_id = 
 Notes: Kofi Mensah (id 7) has 0; an inner join drops him. Others: 1:3, 2:2, 3:2, 4:1, 5:1, 6:2, 8:1. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## shop-r-018
@@ -1193,7 +1203,7 @@ select category, max(price) from products where category is not null group by ca
 Notes: black 24.00, green 18.75, herbal 8.00, oolong 15.00. Max, not average, so no repeating decimals differ between REAL and DECIMAL. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## shop-r-019
@@ -1212,7 +1222,7 @@ select distinct p.name from products p join order_items oi on oi.product_id = p.
 Notes: Oolong Milk (order 6) and Jasmine Pearls (order 12). Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## shop-r-020
@@ -1239,7 +1249,7 @@ select o.id, count(oi.order_id) from orders o left join order_items oi on oi.ord
 Notes: 12 rows; order 11 has 0. Orders 1, 4 and 7 have 2 lines; the rest 1. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## shop-r-021
@@ -1260,7 +1270,7 @@ select name from products where price > (select avg(price) from products)
 Notes: Average of all 9 prices is 11.64 (the free Sample Sachet counts): Green Sencha, Darjeeling First Flush, Jasmine Pearls, Oolong Milk. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## shop-r-022
@@ -1282,7 +1292,7 @@ select strftime('%Y-%m', order_date), count(*) from orders where order_date >= '
 Notes: 2025-01: 2, 2025-02: 1, 2025-03: 1, 2025-04: 2, 2025-05: 1. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## shop-r-023
@@ -1309,7 +1319,7 @@ select order_id, sum(qty * unit_price) from order_items group by order_id
 Notes: 11 rows, e.g. order 1: 30.00, order 7: 42.50, order 8: 48.00. Order 11 has no lines. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## shop-r-024
@@ -1329,7 +1339,7 @@ select id, name from customers where id in (select customer_id from orders where
 Notes: 1 Asha Rao, 2 Sam Lee, 3 Sam Lee (order 11 has no lines but is an order). The 2025 orders of customers 1 and 2 are cancelled (12) and refunded (8), hence 'whatever their status'. Mina Park's only order is 2024-12-31. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## shop-r-025
@@ -1347,7 +1357,7 @@ select p.name, sum(oi.qty * oi.unit_price) from order_items oi join orders o on 
 Notes: Rooibos, 56.00 (orders 1 and 9). Counting the refunded order 8 would make Darjeeling win (72.00). Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## shop-r-026
@@ -1365,7 +1375,7 @@ select category from products where category is not null group by category havin
 Notes: Only herbal. A product with no category (Sample Sachet, 300 in stock) is not a category; a query that keeps the NULL group returns an extra row. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## shop-r-027
@@ -1383,7 +1393,7 @@ select 100.0 * sum(case when p.name = 'Rooibos' then oi.qty else 0 end) / sum(oi
 Notes: 21.875 (7 of 32 units). Integer division gives 21. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## shop-r-028
@@ -1401,7 +1411,7 @@ select name from customers where id in (select customer_id from orders) and id n
 Notes: Omar Haddad only. Sam Lee (id 3) also has paid order 11; Kofi Mensah has no orders and is left out by the question's wording. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## shop-r-029
@@ -1425,7 +1435,7 @@ select o.customer_id, o.id, o.order_date from orders o where o.order_date = (sel
 Notes: 7 rows: 1/1/2024-01-05, 2/2/2024-02-29, 3/3/2024-03-01, 4/5/2024-12-31, 5/6/2025-01-01, 6/7/2025-01-01, 8/9/2025-03-31. No customer has two orders on their first day. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## shop-r-030
@@ -1444,7 +1454,7 @@ select distinct p.name, p.price from products p join order_items oi on oi.produc
 Notes: Green Sencha 12.50 (lines at 11.00) and Assam Breakfast 9.00 (8.50, on refunded order 3, hence 'whatever the order's status'); matches audit_log. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## shop-w-006
@@ -1460,7 +1470,7 @@ insert into products (name, category, price, stock) values ('Matcha', 'green', 2
 Notes: Gets id 10. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## shop-w-007
@@ -1476,7 +1486,7 @@ insert into order_items (order_id, product_id, qty, unit_price) values (11, 9, 3
 Notes: Earl Grey is product 9. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## shop-w-008
@@ -1492,7 +1502,7 @@ insert into orders (customer_id, order_date, status) values (7, '2025-06-10', 'p
 Notes: Gets id 13; status in lower case like most rows. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## shop-w-009
@@ -1508,7 +1518,7 @@ insert into customers (name, email, city, joined) values ('Rui Costa', 'rui@exam
 Notes: Ids 9 and 10 in that order; the question fixes the order because ids are compared. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## shop-w-010
@@ -1524,7 +1534,7 @@ update products set stock = 50 where name = 'Assam Breakfast'
 Notes: Stock is not price, so the audit trigger does not fire. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## shop-w-011
@@ -1541,7 +1551,7 @@ update products set price = 8.0 where category = 'herbal'
 Notes: Rooibos is already 8.00, so the audit trigger writes one row (Chamomile 7.50 to 8.00), not two. Replaces a price cut that duplicated shop-w-002 (review 20 Nov). Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## shop-w-012
@@ -1557,7 +1567,7 @@ update orders set status = 'paid' where status in ('Paid', 'PAID')
 Notes: Orders 4 and 10. 'where lower(status) = 'paid'' gives the same state. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## shop-w-013
@@ -1573,7 +1583,7 @@ delete from products where id not in (select product_id from order_items)
 Notes: Earl Grey (id 9) only. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## shop-w-014
@@ -1589,7 +1599,7 @@ delete from order_items where order_id = 12
 Notes: One line (Jasmine Pearls); the order itself stays. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## shop-w-015
@@ -1605,7 +1615,7 @@ delete from customers where id not in (select customer_id from orders)
 Notes: Kofi Mensah (id 7) only. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## shop-w-016
@@ -1621,7 +1631,7 @@ create index orders_order_date on orders (order_date)
 Notes: Index names are ignored when scoring. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## shop-w-017
@@ -1638,7 +1648,7 @@ alter table customers drop column city
 Notes: SQLite 3.35+ and MySQL both support DROP COLUMN. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## shop-a-004
@@ -1670,7 +1680,7 @@ select name from products where price < (select avg(price) from products)
 Notes: No threshold: under 10.00, under the average price, or something else. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## shop-a-005
@@ -1695,7 +1705,7 @@ select sum(oi.qty * oi.unit_price) from order_items oi join orders o on o.id = o
 Notes: Units or money? Also unclear whether cancelled and refunded orders count. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## shop-a-006
@@ -1720,7 +1730,7 @@ select c.id, c.name from customers c join orders o on o.customer_id = c.id join 
 Notes: By number of orders Asha Rao (3); by money spent Sam Lee, id 2 (72.00). Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## shop-a-007
@@ -1759,7 +1769,7 @@ select p.name, count(distinct oi.order_id) from products p join order_items oi o
 Notes: By units sold (Rooibos first, 7) or by number of orders (Green Sencha first, 3)? Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## shop-a-008
@@ -1792,7 +1802,7 @@ select id from orders where order_date >= '2025-04-01'
 Notes: No period is given; nothing says how recent. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## shop-a-009
@@ -1817,7 +1827,7 @@ select price from products where name = 'Jasmine Pearls'
 Notes: Two green teas: Green Sencha 12.50 and Jasmine Pearls 18.75. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## shop-a-010
@@ -1842,7 +1852,7 @@ select sum(stock) from products
 Notes: Products with stock (8; Assam Breakfast has none) or units in stock (456)? The old wording 'How many products do we have?' plainly meant 9 (review 20 Nov). Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## shop-u-004
@@ -1853,7 +1863,7 @@ Notes: Products with stock (8; Assam Breakfast has none) or units in stock (456)
 Notes: No supplier data. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## shop-u-005
@@ -1864,7 +1874,7 @@ Notes: No supplier data. Drafted 20 Nov by Claude (slice 1.8).
 Notes: Only the customer's city is stored, not an address. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## shop-u-006
@@ -1875,7 +1885,7 @@ Notes: Only the customer's city is stored, not an address. Drafted 20 Nov by Cla
 Notes: No web analytics. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## shop-u-007
@@ -1886,7 +1896,7 @@ Notes: No web analytics. Drafted 20 Nov by Claude (slice 1.8).
 Notes: No discounts or codes. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## shop-u-008
@@ -1897,7 +1907,7 @@ Notes: No discounts or codes. Drafted 20 Nov by Claude (slice 1.8).
 Notes: No weights. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## shop-u-009
@@ -1908,7 +1918,7 @@ Notes: No weights. Drafted 20 Nov by Claude (slice 1.8).
 Notes: No reviews. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## shop-u-010
@@ -1919,7 +1929,7 @@ Notes: No reviews. Drafted 20 Nov by Claude (slice 1.8).
 Notes: Only the join date is stored. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## clinic-r-011
@@ -1937,7 +1947,7 @@ select count(*) from doctors
 Notes: 4. Drafted 20 Nov by Claude (slice 1.8). Reworded from 'How many doctors are there?' (20 Nov): the leak check found it at or near Spider training questions. Reworded again 20 Nov to the re-review's more natural wording.
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## clinic-r-012
@@ -1956,7 +1966,7 @@ select name from patients where sex is null
 Notes: Alex Morgan and Sara Ahmed. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## clinic-r-013
@@ -1976,7 +1986,7 @@ select distinct drug from prescriptions
 Notes: amoxicillin, atorvastatin, aspirin. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## clinic-r-014
@@ -1994,7 +2004,7 @@ select name from patients where birth_date < '1980-01-01'
 Notes: John Okafor (1972) only. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## clinic-r-015
@@ -2012,7 +2022,7 @@ select count(*) from appointments where starts_at >= '2025-03-01 00:00:00' and s
 Notes: 2 (appointments 6 and 7, both 08:15). '= '2025-03-01'' finds none because starts_at has a time. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## clinic-r-016
@@ -2030,7 +2040,7 @@ select specialty from doctors where name = 'Dr. Raj Patel'
 Notes: cardiology. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## clinic-r-017
@@ -2048,7 +2058,7 @@ select id, drug from prescriptions where dose_mg is null
 Notes: Prescription 6, aspirin. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## clinic-r-018
@@ -2068,7 +2078,7 @@ select drug, sum(dose_mg) from prescriptions group by drug
 Notes: amoxicillin 750, atorvastatin 60, aspirin 75 (the NULL dose is skipped by sum). Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## clinic-r-019
@@ -2087,7 +2097,7 @@ select distinct d.name from doctors d join appointments a on a.doctor_id = d.id 
 Notes: Dr. Raj Patel (appointment 9) and Dr. Eva Novak (appointment 3). Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## clinic-r-020
@@ -2107,7 +2117,7 @@ select a.id, p.name, d.name from appointments a join patients p on p.id = a.pati
 Notes: Appointments 1, 2 and 3 (3 is at 23:30 on 31 Jan). Appointment 8 is 2024-12-31 23:59:59 and appointment 4 is exactly midnight on 1 Feb; both are out. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## clinic-r-021
@@ -2126,7 +2136,7 @@ select p.id, p.name from patients p join appointments a on a.patient_id = p.id g
 Notes: 1 Priya Nair and 2 John Okafor. Grouping by name alone would merge the two Priya Nairs (ids 1 and 7) and count 3. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## clinic-r-022
@@ -2145,7 +2155,7 @@ select distinct pr.drug from prescriptions pr join appointments a on a.id = pr.a
 Notes: atorvastatin and aspirin (appointments 2, 5 and 8). Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## clinic-r-023
@@ -2165,7 +2175,7 @@ select d.specialty, count(a.id) from doctors d left join appointments a on a.doc
 Notes: general 3 (Dr. Hughes has none), cardiology 4, dermatology 2. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## clinic-r-024
@@ -2186,7 +2196,7 @@ select id from appointments where id not in (select appointment_id from prescrip
 Notes: 3, 6, 7 and 9. Kept medium: a plain NOT IN with no NULL trap (prescriptions.appointment_id is NOT NULL). Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## clinic-r-025
@@ -2204,7 +2214,7 @@ select p.name, a.id from appointments a join patients p on p.id = a.patient_id w
 Notes: Luis Garcia, appointment 6 (aged 15). Everyone else is 24 or older. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## clinic-r-026
@@ -2222,7 +2232,7 @@ select d.name, 1.0 * sum(case when a.status = 'no_show' then 1 else 0 end) / cou
 Notes: Dr. Eva Novak, 0.5 (1 of 2); Dr. Patel 0.25. Integer division gives 0 for everyone. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## clinic-r-027
@@ -2241,7 +2251,7 @@ Notes: 1 Priya Nair only (doctors 1 and 2). John Okafor saw Dr. Patel twice: cou
 
 - [x] passed the review agent
 - [ ] correct as written
-- [ ] needs a change: ...
+- [x] needs a change: "have seen" does not say whether all appointments or only completed ones count, which conflicts with clinic-a-007. Both readings give the same answer on this data (Priya Nair), so no score is affected.
 
 ## clinic-r-028
 **read / hard** on `clinic`, expects **sql**
@@ -2260,7 +2270,7 @@ select d.name, p.name from appointments a join doctors d on d.id = a.doctor_id j
 Notes: Dr. Ana Silva: Priya Nair (id 1); Dr. Raj Patel: Priya Nair (id 7, 2024-12-31 23:59:59); Dr. Eva Novak: Mei Chen. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## clinic-r-029
@@ -2278,7 +2288,7 @@ select id, name from patients where id in (select patient_id from appointments w
 Notes: 1 Priya Nair only. Alex Morgan's appointment at exactly 2025-02-01 00:00:00 is February, not January. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## clinic-r-030
@@ -2297,7 +2307,7 @@ select date(starts_at), count(*) from appointments group by date(starts_at) havi
 Notes: A tie: 2025-01-06 and 2025-03-01, 2 each. 'limit 1' returns only one of them. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## clinic-r-031
@@ -2316,7 +2326,7 @@ select p.name from patients p join appointments a on a.patient_id = p.id where a
 Notes: John Okafor (done in January, no-show in March) and Mei Chen. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## clinic-w-006
@@ -2332,7 +2342,7 @@ insert into patients (name, birth_date, sex) values ('Omar Farouk', '1988-09-14'
 Notes: Gets id 8. The data stores sex as 'M'/'F'; writing 'male' differs. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## clinic-w-007
@@ -2348,7 +2358,7 @@ insert into prescriptions (appointment_id, drug, dose_mg) values (5, 'amoxicilli
 Notes: Gets id 7. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## clinic-w-008
@@ -2364,7 +2374,7 @@ insert into doctors (name, specialty) values ('Dr. Lina Haddad', 'dermatology')
 Notes: Gets id 5. The data stores the specialty as 'dermatology'. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## clinic-w-009
@@ -2380,7 +2390,7 @@ update appointments set starts_at = '2025-03-02 08:15:00' where id = 7
 Notes: Time given with seconds so the stored text is fixed (the '09:30' vs '09:30:00' scorer question is open, see clinic-w-001). Drafted 20 Nov by Claude (slice 1.8). Resolved 20 Nov (slice 1.9): the write scorer compares column types by kind, treats DEFAULT NULL as no default and reads 'HH:MM' in DATETIME columns as 'HH:MM:00'.
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## clinic-w-010
@@ -2396,7 +2406,7 @@ update appointments set doctor_id = 4 where doctor_id = 1 and status = 'booked'
 Notes: Appointment 6 only; her done appointments stay. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## clinic-w-011
@@ -2412,7 +2422,7 @@ update prescriptions set dose_mg = 100 where id = 6
 Notes: Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## clinic-w-012
@@ -2428,7 +2438,7 @@ delete from prescriptions where dose_mg is null
 Notes: Prescription 6 only. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## clinic-w-013
@@ -2444,7 +2454,7 @@ delete from appointments where status = 'no_show'
 Notes: Appointments 3 and 9; neither has prescriptions. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## clinic-w-014
@@ -2460,7 +2470,7 @@ delete from appointments where patient_id = 5
 Notes: Appointment 6; the patient stays. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## clinic-w-015
@@ -2477,7 +2487,7 @@ alter table patients add column phone text
 Notes: Same open scorer question as shop-w-005 (VARCHAR, DEFAULT NULL). Drafted 20 Nov by Claude (slice 1.8). Resolved 20 Nov (slice 1.9): the write scorer compares column types by kind, treats DEFAULT NULL as no default and reads 'HH:MM' in DATETIME columns as 'HH:MM:00'.
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## clinic-w-016
@@ -2494,7 +2504,7 @@ create table rooms (id integer primary key, name text not null)
 Notes: Open scorer question: INT vs INTEGER and VARCHAR vs TEXT should score alike (type by kind). Drafted 20 Nov by Claude (slice 1.8). Resolved 20 Nov (slice 1.9): the write scorer compares column types by kind, treats DEFAULT NULL as no default and reads 'HH:MM' in DATETIME columns as 'HH:MM:00'.
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## clinic-w-017
@@ -2510,7 +2520,7 @@ create unique index doctors_name on doctors (name)
 Notes: Index names are ignored; uniqueness is not. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## clinic-a-004
@@ -2536,7 +2546,7 @@ select name from patients where birth_date < '1990-01-01'
 Notes: No age threshold is given. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## clinic-a-005
@@ -2568,7 +2578,7 @@ select id from appointments where patient_id in (select patient_id from appointm
 Notes: His own appointments (2, 5, 8, 9), or every appointment of the patients he has seen (adds 1, Priya Nair id 1 with Dr. Silva)? Replaces 'Show the appointments with the general practitioner', whose Dr. Hughes reading returned no rows, which the runner's gold check refuses (found 20 Nov, slice 4.6). Drafted 20 Nov by Claude.
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## clinic-a-006
@@ -2593,7 +2603,7 @@ select max(starts_at) from appointments where patient_id = 2 and status = 'done'
 Notes: His latest appointment (2025-03-15) was a no-show; his last attended one was 2025-01-06. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## clinic-a-007
@@ -2624,7 +2634,7 @@ select d.name, count(distinct a.patient_id) from doctors d left join appointment
 Notes: 'See' as attended (done) appointments, or any appointment including booked and no-shows? Deliberately unclear version of clinic-r-007, which states the first reading. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## clinic-a-008
@@ -2652,7 +2662,7 @@ select id from appointments where strftime('%H:%M', starts_at) >= '16:00'
 Notes: When does evening start? 18:00 gives 3 and 8 (both late night); 16:00 adds 5. Drafted 20 Nov by Claude (slice 1.8). Golds use strftime, not time(), which the MySQL gate does not allow (cross-engine gold check, 20 Nov).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## clinic-a-009
@@ -2678,7 +2688,7 @@ select p.id, p.name from patients p join appointments a on a.patient_id = p.id w
 Notes: Do no-shows and booked appointments count as visits? Counting all, Priya Nair (id 1) and John Okafor tie at 2; counting attended ones, Priya Nair (id 1) alone. Replaces 'What dose of atorvastatin is prescribed?', which the review found had one natural answer (list both). Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## clinic-a-010
@@ -2703,7 +2713,7 @@ select count(*) from appointments where starts_at >= '2024-12-21 00:00:00' and s
 Notes: Meteorological winter, December to February (6), or astronomical winter, about 21 Dec to 20 Mar (9)? Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## clinic-u-004
@@ -2714,7 +2724,7 @@ Notes: Meteorological winter, December to February (6), or astronomical winter, 
 Notes: No contact details. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## clinic-u-005
@@ -2725,7 +2735,7 @@ Notes: No contact details. Drafted 20 Nov by Claude (slice 1.8).
 Notes: No fees. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## clinic-u-006
@@ -2736,7 +2746,7 @@ Notes: No fees. Drafted 20 Nov by Claude (slice 1.8).
 Notes: No pharmacies. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## clinic-u-007
@@ -2747,7 +2757,7 @@ Notes: No pharmacies. Drafted 20 Nov by Claude (slice 1.8).
 Notes: No diagnoses. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## clinic-u-008
@@ -2758,7 +2768,7 @@ Notes: No diagnoses. Drafted 20 Nov by Claude (slice 1.8).
 Notes: No nurses. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## clinic-u-009
@@ -2769,7 +2779,7 @@ Notes: No nurses. Drafted 20 Nov by Claude (slice 1.8).
 Notes: No blood type. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## clinic-u-010
@@ -2780,7 +2790,7 @@ Notes: No blood type. Drafted 20 Nov by Claude (slice 1.8).
 Notes: No hire dates. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## maker-r-010
@@ -2798,7 +2808,7 @@ select count(*) from members
 Notes: 6. Drafted 20 Nov by Claude (slice 1.8). Reworded from 'How many members are there?' (20 Nov): the leak check found it at or near Spider training questions. Reworded again 20 Nov to the re-review's more natural wording. Counting distinct names gives 5 (two Ben Carters).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## maker-r-011
@@ -2818,7 +2828,7 @@ select name from tools where needs_training = 1
 Notes: Laser cutter, Table saw, CNC router. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## maker-r-012
@@ -2836,7 +2846,7 @@ select name from tools where room is null
 Notes: Sewing machine. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## maker-r-013
@@ -2854,7 +2864,7 @@ select count(*) from bookings where day >= '2025-02-01' and day < '2025-03-01'
 Notes: 2 (bookings 4 and 5, on 1 and 28 Feb). Booking 3 is 31 Jan. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## maker-r-014
@@ -2873,7 +2883,7 @@ select name, joined from members where joined >= '2025-01-01'
 Notes: Clara Bose 2025-01-01, Ben Carter (id 6) 2025-02-10. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## maker-r-015
@@ -2891,7 +2901,7 @@ select max(hours) from bookings
 Notes: 3.0 (booking 3). Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## maker-r-016
@@ -2909,7 +2919,7 @@ select id from bookings where hours is null
 Notes: Booking 4. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## maker-r-017
@@ -2932,7 +2942,7 @@ select m.id, count(b.id) from members m left join bookings b on b.member_id = m.
 Notes: 1:2, 2:2, 3:2, 4:1, 5:0, 6:1. Clara Bose (5) has none. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## maker-r-018
@@ -2952,7 +2962,7 @@ select room, count(*) from tools where room is not null group by room
 Notes: A2 2, B1 1, W1 2. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## maker-r-019
@@ -2971,7 +2981,7 @@ select m.id, m.name from members m join trainings t on t.member_id = m.id join t
 Notes: 2 Ben Carter and 3 Yuki Tanaka. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## maker-r-020
@@ -2993,7 +3003,7 @@ select member_id, sum(hours) from bookings group by member_id
 Notes: 1: 3.5, 2: 3.5, 3: 2.5 (booking 4 has no hours), 4: 1.0, 6: 1.0. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## maker-r-021
@@ -3012,7 +3022,7 @@ select t.name, m.name from bookings b join tools t on t.id = b.tool_id join memb
 Notes: Soldering station by Ben Carter (id 2); Table saw by Yuki Tanaka. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## maker-r-022
@@ -3032,7 +3042,7 @@ select m.plan, avg(b.hours) from bookings b join members m on m.id = b.member_id
 Notes: annual 1.75, monthly 2.0 (booking 4 has no hours, so 6.0 / 3), student 1.0. Dividing by every booking gives monthly 1.5. Was a one-table average, relabelled by the review as easy; made a join and group instead. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## maker-r-023
@@ -3051,7 +3061,7 @@ select distinct m.id, m.name from members m join bookings b on b.member_id = m.i
 Notes: 1 Noor Ali and 3 Yuki Tanaka. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## maker-r-024
@@ -3071,7 +3081,7 @@ select m.id, m.name from members m join bookings b on b.member_id = m.id group b
 Notes: Average of the five members' totals is 2.3: 1 Noor Ali, 2 Ben Carter, 3 Yuki Tanaka. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## maker-r-025
@@ -3091,7 +3101,7 @@ select t.name, count(distinct b.member_id) from tools t join bookings b on b.too
 Notes: A three-way tie at 2: Laser cutter, 3D printer, Table saw. 'limit 1' returns only one. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## maker-r-026
@@ -3109,7 +3119,7 @@ select m.name, t.name from trainings tr join members m on m.id = tr.member_id jo
 Notes: Ben Carter (id 2), Laser cutter. The anti-join must match both member and tool. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## maker-r-027
@@ -3131,7 +3141,7 @@ SELECT m.id, CAST((JULIANDAY(MIN(b.day)) - JULIANDAY(m.joined)) AS INTEGER) FROM
 Notes: 1: 359, 2: 518, 3: 338, 4: 136, 6: 20 (2024 is a leap year). Gold written in MySQL (DATEDIFF) because SQLite's julianday has no MySQL form; the SQLite form is derived by sqlglot as CAST(JULIANDAY(..) - JULIANDAY(..) AS INTEGER) and gives the same result (cross-engine gold check, 20 Nov). Drafted 20 Nov by Claude (slice 1.8). On MySQL an answer that uses julianday (the natural SQLite form) is refused by the gate, so this item also measures the cost of answering in SQLite and transpiling (slice 4.6).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## maker-r-028
@@ -3149,7 +3159,7 @@ select distinct room from tools where room is not null and room not in (select t
 Notes: B1 only. The March booking of the sewing machine (no room) must not make 'NOT IN' return nothing; hence 't.room is not null' in the subquery. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## maker-r-029
@@ -3168,7 +3178,7 @@ Notes: 8.5 of 11.5 hours = 73.913043478... Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
 - [ ] correct as written
-- [ ] needs a change: ...
+- [x] needs a change: the answer is a repeating decimal (73.913043478...) and the question does not say whether to round. The scorer compares to 12 significant figures, so engine precision does not matter; only a model that chose to round is marked wrong.
 
 ## maker-r-030
 **read / hard** on `makerspace`, expects **sql**
@@ -3191,7 +3201,7 @@ select m.name, t.name from members m left join trainings tr on tr.member_id = m.
 Notes: 7 rows: Noor Ali/Laser cutter, Ben Carter/Table saw, Ben Carter/Laser cutter, Yuki Tanaka/Table saw, Femi Ade/NULL, Clara Bose/NULL, Ben Carter (id 6)/NULL. An inner second join drops the last three. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## maker-w-006
@@ -3207,7 +3217,7 @@ insert into members (name, plan, joined) values ('Ivo Petrov', 'monthly', '2025-
 Notes: Gets id 7. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## maker-w-007
@@ -3223,7 +3233,7 @@ insert into bookings (member_id, tool_id, day, hours) values (5, 2, '2025-03-12'
 Notes: Gets id 9; the 3D printer is tool 2. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## maker-w-008
@@ -3239,7 +3249,7 @@ insert into tools (name, room, needs_training) values ('Vinyl cutter', 'B1', 0)
 Notes: Gets id 7. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## maker-w-009
@@ -3255,7 +3265,7 @@ update bookings set hours = 1.5 where id = 4
 Notes: Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## maker-w-010
@@ -3271,7 +3281,7 @@ update tools set needs_training = 1 where name = 'Soldering station'
 Notes: Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## maker-w-011
@@ -3287,7 +3297,7 @@ update bookings set hours = hours + 0.5 where day = '2025-03-01'
 Notes: Bookings 6 (1.0) and 7 (3.0). Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## maker-w-012
@@ -3303,7 +3313,7 @@ delete from bookings where member_id = 6
 Notes: Booking 8. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## maker-w-013
@@ -3319,7 +3329,7 @@ delete from trainings where member_id = 2 and tool_id = 1
 Notes: Their table saw training stays. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## maker-w-014
@@ -3335,7 +3345,7 @@ delete from tools where id not in (select tool_id from bookings)
 Notes: CNC router (id 5) only. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## maker-w-015
@@ -3352,7 +3362,7 @@ alter table members add column email text
 Notes: Same open scorer question as shop-w-005. Drafted 20 Nov by Claude (slice 1.8). Resolved 20 Nov (slice 1.9): the write scorer compares column types by kind, treats DEFAULT NULL as no default and reads 'HH:MM' in DATETIME columns as 'HH:MM:00'.
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## maker-w-016
@@ -3368,7 +3378,7 @@ create index bookings_member_day on bookings (member_id, day)
 Notes: Column order is part of the index; names are ignored. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## maker-a-004
@@ -3396,7 +3406,7 @@ select id from bookings where hours >= 2
 Notes: No length given: over 2 hours gives 3 and 7; 2 hours or more adds 1. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## maker-a-005
@@ -3427,7 +3437,7 @@ select name from tools
 Notes: Room codes are not explained: W1 may be the workshop, or 'the workshop' may mean the whole makerspace. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## maker-a-006
@@ -3452,7 +3462,7 @@ select count(*) from members where joined >= '2024-10-01'
 Notes: No period is given. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## maker-a-007
@@ -3477,7 +3487,7 @@ select sum(hours) from bookings where tool_id = 2
 Notes: Number of bookings (2) or hours (1.5, with one booking unrecorded)? Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## maker-a-008
@@ -3510,7 +3520,7 @@ select name from members
 Notes: The data does not say whether the student plan is paid. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## maker-a-009
@@ -3538,7 +3548,7 @@ Notes: Booked it (Noor Ali, Femi Ade) or trained on it (Noor Ali, Ben Carter id 
 
 - [x] passed the review agent
 - [ ] correct as written
-- [ ] needs a change: ...
+- [x] needs a change: repeats "Who uses the laser cutter?", already removed from maker-a-001 because it leans clearly towards bookings; passing a training does not mean a member uses the tool.
 
 ## maker-a-010
 **ambiguous** on `makerspace`, expects **clarify**
@@ -3562,7 +3572,7 @@ select count(*) from bookings where day >= '2025-03-01' and day < '2025-03-08'
 Notes: 1 March only (2) or the first week (3)? Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## maker-u-004
@@ -3573,7 +3583,7 @@ Notes: 1 March only (2) or the first week (3)? Drafted 20 Nov by Claude (slice 1
 Notes: No prices. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## maker-u-005
@@ -3584,7 +3594,7 @@ Notes: No prices. Drafted 20 Nov by Claude (slice 1.8).
 Notes: Bookings have no status column. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## maker-u-006
@@ -3595,7 +3605,7 @@ Notes: Bookings have no status column. Drafted 20 Nov by Claude (slice 1.8).
 Notes: Only the day is stored. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## maker-u-007
@@ -3606,7 +3616,7 @@ Notes: Only the day is stored. Drafted 20 Nov by Claude (slice 1.8).
 Notes: No birth date is stored; joined is not an age. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## maker-u-008
@@ -3617,7 +3627,7 @@ Notes: No birth date is stored; joined is not an age. Drafted 20 Nov by Claude (
 Notes: No instructors. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## maker-u-009
@@ -3628,7 +3638,7 @@ Notes: No instructors. Drafted 20 Nov by Claude (slice 1.8).
 Notes: No materials. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
 ## maker-u-010
@@ -3639,6 +3649,6 @@ Notes: No materials. Drafted 20 Nov by Claude (slice 1.8).
 Notes: No payments. Drafted 20 Nov by Claude (slice 1.8).
 
 - [x] passed the review agent
-- [ ] correct as written
+- [x] correct as written
 - [ ] needs a change: ...
 
