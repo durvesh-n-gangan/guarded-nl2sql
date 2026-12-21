@@ -59,3 +59,13 @@ build/
 
 # LaTeX build output (paper/build.sh)
 /paper/build/
+
+# PaperOrchestra run (paper/po_run): keep the sources, reviews and record; built files, template
+# copies and the metadata cache are regenerated (paper/build.sh compiles the figures first)
+/paper/po_run/**/*.pdf
+/paper/po_run/**/*.log
+/paper/po_run/**/*.sty
+/paper/po_run/**/*.bst
+/paper/po_run/**/references.bib
+/paper/po_run/lit/build/
+/paper/po_run/lit/s2_cache.json
