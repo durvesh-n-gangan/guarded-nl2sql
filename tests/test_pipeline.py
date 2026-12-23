@@ -379,3 +379,69 @@ def test_a_broken_audit_chain_after_a_commit_is_named_as_possible_tampering(
     with pytest.raises(AuditNotWritten, match="TAMPERED WITH"):
         pipe.confirm(answer.write_id)
     assert _city(shop, 2) == "Paris"
+
+
+class _Down:
+    def candidates(self, messages: list[dict[str, str]], n: int) -> list[str]:
+        raise RuntimeError("model crashed on 'Ann'")
+
+
+def test_a_model_crash_is_audited_and_still_raised(shop: Path, tmp_path: Path) -> None:
+    # An exception before an answer left no audit entry, although every question is logged.
+    pipe = Pipeline(SqliteBackend(shop), _Down(), tmp_path / "state")
+    with pytest.raises(RuntimeError, match="model crashed"):
+        pipe.ask("Who?")
+    [entry] = pipe.audit.entries()
+    assert (entry["question"], entry["outcome"]) == ("Who?", "failed")
+    assert (entry["candidates"], entry["chosen_sql"]) == ([], None)
+    assert entry["detail"] == "RuntimeError"  # error text can hold row values
+
+
+@pytest.mark.parametrize("step", ["tables", "read"])
+def test_a_lost_connection_is_audited_and_still_raised(
+    shop: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, step: str
+) -> None:
+    pipe, _ = make(shop, tmp_path, {"Who?": ["SQL: SELECT name FROM customers"] * 5})
+
+    def lost(*_: object) -> None:
+        raise ConnectionError("connection lost")
+
+    monkeypatch.setattr(pipe.backend, step, lost)
+    with pytest.raises(ConnectionError, match="connection lost"):
+        pipe.ask("Who?")
+    [entry] = pipe.audit.entries()
+    assert (entry["question"], entry["outcome"]) == ("Who?", "failed")
+    assert len(entry["candidates"]) == (5 if step == "read" else 0)
+
+
+def test_an_audit_failure_while_recording_a_crash_keeps_the_crash(
+    shop: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pipe = Pipeline(SqliteBackend(shop), _Down(), tmp_path / "state")
+    _audit_fails_on(monkeypatch, "failed")
+    with pytest.raises(RuntimeError, match="model crashed") as caught:
+        pipe.ask("Who?")
+    assert any("audit" in n for n in getattr(caught.value, "__notes__", []))
+
+
+def test_a_question_stopped_with_ctrl_c_is_audited(
+    shop: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pipe = Pipeline(SqliteBackend(shop), _Down(), tmp_path / "state")
+
+    def stopped(*_: object) -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(pipe.model, "candidates", stopped)
+    with pytest.raises(KeyboardInterrupt):
+        pipe.ask("Who?")
+    [entry] = pipe.audit.entries()
+    assert (entry["outcome"], entry["detail"]) == ("failed", "KeyboardInterrupt")
+
+
+def test_a_tampered_log_is_named_in_the_note_on_a_crash(shop: Path, tmp_path: Path) -> None:
+    pipe = Pipeline(SqliteBackend(shop), _Down(), tmp_path / "state")
+    pipe.audit.path.write_text("not json\n", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="model crashed") as caught:
+        pipe.ask("Who?")
+    assert any("TAMPERED WITH" in n for n in caught.value.__notes__)

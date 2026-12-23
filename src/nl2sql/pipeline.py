@@ -366,12 +366,26 @@ class Pipeline:
         return render(with_matches(tables, self._index.match(question))), pending
 
     def ask(self, question: str) -> Answer:
+        """Answer one question. An error before an answer (the model or the connection
+        failed, or Ctrl-C) is audited, then raised."""
+        outputs: list[str] = []
+        try:
+            return self._ask(question, outputs)
+        except BaseException as exc:
+            # Only the error's type: engine text can hold row values.
+            self._record_refusal(exc, question=question, candidates=list(outputs),
+                                 chosen_sql=None, kind="failed", tier=0, outcome="failed",
+                                 detail=type(exc).__name__)  # fmt: skip
+            raise
+
+    def _ask(self, question: str, outputs: list[str]) -> Answer:
+        """``outputs`` receives the candidates, so ``ask`` can audit them if a step fails."""
         schema, pending = self._schema(question)
         picked = select(self.examples.pairs(), question)
         system, user = prompt_from_schema(
             schema, question, examples=render_examples(picked) if picked else None
         )
-        outputs = self.model.candidates(
+        outputs += self.model.candidates(
             [{"role": "system", "content": system}, {"role": "user", "content": user}], self.n
         )
         previews: dict[str, Any] = {}
@@ -520,13 +534,13 @@ class Pipeline:
         except Exception as exc:
             raise AuditNotWritten(f"the change was undone, but {_audit_problem(exc)}") from exc
 
-    def _record_refusal(self, refusal: Exception, **entry: Any) -> None:
-        """Audit a refusal (nothing was changed). If the audit write fails too, the refusal
-        is still what the caller sees, with the audit failure added as a note."""
+    def _record_refusal(self, refusal: BaseException, **entry: Any) -> None:
+        """Audit a refusal or a failed question (nothing was changed). If the audit write fails
+        too, the original error is still what the caller sees, with the audit failure as a note."""
         try:
             self.audit.record(**entry)
         except Exception as exc:  # noqa: BLE001 - the refusal must not be replaced
-            refusal.add_note(f"the audit log could not be written: {exc}")
+            refusal.add_note(_audit_problem(exc))
 
     def decide_key(self, candidate: Candidate, *, confirmed: bool) -> None:
         self.keys.record(candidate, confirmed=confirmed)
