@@ -30,7 +30,7 @@ SOURCE_NAMES = {
     "spider/train_spider.json": "Spider train", "spider/train_others.json": "Spider train (others)",
     "spider-dated": "Spider train, dates shifted", "gretel": "Gretel synthetic (filtered)",
     "own-write": "own writes (built and checked by execution)", "own-read": "own reads",
-    "refuse-missing": "refusals, missing column or table", "refuse-teacher": "refusals, teacher",
+    "refuse-missing": "refusals, missing table", "refuse-teacher": "refusals, teacher",
     "clarify-teacher": "clarifying questions, teacher",
 }  # fmt: skip
 
@@ -89,17 +89,20 @@ def t_system() -> Table:
                 f([float(e["wrong_reads_that_ran"]) for e in es], fmt_n)] + [
                 f([e["reliability"][p] for e in es], fmt_r) for p in ("1", "10")]  # fmt: skip
 
-    secs = rec["seconds_per_question"]
+    secs = rec["seconds_per_question"]  # median per run plus decision time (system_report.py)
+    greedy_rows = REPO / "runs" / "sealed" / "kaggle-7b-r3" / "step-436.jsonl"
+    greedy_s = [json.loads(x)["seconds"] for x in greedy_rows.read_text().splitlines()]
     return ("tab:system",
             "The whole system on the sealed set (fine-tuned 7B, MySQL). Consensus: mean and "
-            "range over three sampling seeds. RS@0 equals correct / 200.",
+            "range over three sampling seeds, decided on SQLite copies and scored on MySQL. RS@0 "
+            "equals correct / 200.",
             ["configuration", "correct", "asked/declined", "wrong", "wrong reads ran", "RS@1",
              "RS@10"],
             [["greedy", *cells([g], ".0f", ".3f")],
              ["5-candidate consensus", *cells(runs, ".1f", ".3f")],
              ["(range over seeds)", *cells(runs, ".0f", ".3f", "range")]],
-            f"Seconds per question on an Apple-silicon Mac: greedy "
-            f"{sealed('kaggle-7b-r3')['seconds'] / 200:.1f}, consensus "
+            f"Median seconds per question on an Apple-silicon Mac: greedy "
+            f"{statistics.median(greedy_s):.1f}, consensus "
             f"{mean_range(secs, '.1f')}.")  # fmt: skip
 
 
@@ -113,8 +116,8 @@ def t_spider() -> Table:
             "Spider dev (1,034 questions) with the official evaluator (test-suite-sql-eval) on "
             "the original dev databases.",
             ["configuration", "exec. acc.", "exact match"], rows,
-            "A question back or a refusal counts as wrong. Annotation errors in Spider "
-            "(SQLoom) affect every row.")  # fmt: skip
+            "A question back or a refusal counts as wrong. The dev labels are used "
+            "unchanged.")  # fmt: skip
 
 
 def t_bird() -> Table:
@@ -146,8 +149,9 @@ def t_context() -> Table:
         rows.append([label, str(o.count("correct")), str(o.count("wrong"))])
     return (
         "tab:context",
-        "Prompt context on Spider dev (7B, greedy, this project's executor, paired).",
-        ["configuration", "correct /1034", "wrong"],
+        "Prompt context on Spider dev (1,034 questions; 7B, greedy, this project's executor, "
+        "paired).",
+        ["configuration", "correct", "wrong rows"],
         rows,
         "Example memory is left out: most of its prompts showed an example with the "
         "question's own gold query, so its gain is mostly recall.",
