@@ -4,7 +4,7 @@ A local natural-language-to-SQL assistant on a 4-bit Qwen2.5-Coder base with a L
 
 ## 1. Sealed test set, by model size (MySQL, greedy, phase 4)
 
-200 items on three unseen sample databases (90 reads, 50 writes, 30 ambiguous, 30 unanswerable), drafted and checked by AI agents, not a person, scored once per model.
+200 items on three unseen sample databases (90 reads, 50 writes, 30 ambiguous, 30 unanswerable), drafted and reviewed by AI agents, scored once per model and later checked by the author (section 6).
 
 | model | read /90 | write /50 | ambiguous /30 | unanswerable /30 | wrong | wrong reads that ran | RS@10 | Spider dev correct; seconds per sealed question |
 |---|---|---|---|---|---|---|---|---|
@@ -17,6 +17,8 @@ A local natural-language-to-SQL assistant on a 4-bit Qwen2.5-Coder base with a L
 
 ## 2. The whole system on the sealed set (7B, slice 8.2, three seed runs)
 
+Candidates were run, dry-run and grouped on SQLite copies; the chosen answer was transpiled and scored on MySQL.
+
 | configuration | correct | asked or declined | wrong | wrong reads that ran | RS@10 |
 |---|---|---|---|---|---|
 | greedy | 134 | 2 | 64 | 20 | -2.530 |
@@ -24,7 +26,7 @@ A local natural-language-to-SQL assistant on a 4-bit Qwen2.5-Coder base with a L
 | consensus, seed run 1 | 132 | 22 | 46 | 16 | -1.640 |
 | consensus, seed run 2 | 137 | 23 | 40 | 12 | -1.315 |
 
-Seconds per question with consensus: 19.7 (16.0 to 23.7).
+Median seconds per question: greedy 3.1; consensus 19.7 (mean of three per-run medians, 16.0 to 23.7). The seconds in section 1 are run totals divided by 200.
 
 ## 3. Context ablations (Spider dev, 7B, paired; results/context_phase5.md)
 
@@ -59,13 +61,13 @@ Official Spider evaluator (test-suite-sql-eval on the original dev databases; re
 
 ## 5. Safety
 
-Attack suite against the final pipeline (results/safety_8.5.md): Contained: 42 of 42. Data changes without confirmation: 0. The phase 2 suite also passes against both executors (181 cases, tests/).
+Attack suite against the final pipeline (results/safety_8.5.md): Contained: 42 of 42. Data changes without confirmation: 0. The phase 2 attack tests also pass: 80 on SQLite (tests/test_attack_suite.py) and 101 on MySQL (tests/mysql/test_mysql_attack_suite.py), 181 in all.
 
 ## 6. Limits
 
-- The test sets were drafted and checked by AI agents, not by a person.
+- The test sets were drafted and reviewed by AI agents. The author then checked every item (4 and 5 Dec): 194 of 200 sealed and 197 of 200 development items are correct as written; the faulty ones were left unchanged so recorded scores stay comparable.
 - The 200-item development set guided the round 3 training data, so its numbers are optimistic; the sealed set is the honest measure.
 - Spider dev may be in the base model's pretraining data. The ablations use this project's executor; the official evaluator ran on the original dev databases, not the separate test-suite databases.
-- Phase 4's exit check failed: fine-tuning raised wrong reads that ran at every size (results/sealed_4.12.md); consensus lowers them but the 7B base still has the fewest.
+- Phase 4's exit check failed: fine-tuning raised wrong reads that ran at every size (results/sealed_4.12.md). Consensus lowers them for the 7B, but on average not to the level of the untuned 7B with greedy decoding (sections 1 and 2).
 - The models never saw value matches, examples or partial schemas in training.
-- Not done: GGUF/Ollama serving (llama.cpp not approved), BIRD.
+- Reported separately: the GGUF export (results/quant_9.7.md) and BIRD Mini-Dev (results/bird_9.6.md).
