@@ -206,13 +206,13 @@ def t_further() -> Table:
                 for k in ("correct", "safe", "wrong")]  # fmt: skip
 
     rows = [row("greedy, round-3 adapter", sealed("kaggle-7b-r3")),
-            row("greedy, schema-constrained decoding (9.4)", sealed("kaggle-7b-r3", "constrained"),
+            row("greedy, schema-constrained decoding", sealed("kaggle-7b-r3", "constrained"),
                 "constrained_9_4"),
-            row("greedy, after DPO on near misses (9.3)", sealed("kaggle-7b-r3-dpo"),
+            row("greedy, after DPO on near misses", sealed("kaggle-7b-r3-dpo"),
                 "dpo_9_3")]  # fmt: skip
-    for label, path in (("consensus (8.2), mean of 3 seeds", REPO / "runs" / "system_sealed" /
+    for label, path in (("consensus, mean of 3 seeds", REPO / "runs" / "system_sealed" /
                          "record.json"),
-                        ("consensus + write refinements (9.2), mean of 3 seeds",
+                        ("consensus + write refinements, mean of 3 seeds",
                          REPO / "runs" / "write_consensus_9_2" / "sealed.json")):  # fmt: skip
         cells = system(path)
         rows.append([label, *(cells or ["not run", "", ""]), "", ""])
@@ -220,8 +220,8 @@ def t_further() -> Table:
             "Further experiments on the sealed set (fine-tuned 7B, MySQL), each configuration "
             "scored once after passing its development-set keep rule.",
             ["configuration", "correct", "asked/declined", "wrong", "wrong reads ran", "RS@10"],
-            rows, "A configuration not kept on the development set is not scored here; see "
-            "the results files for every attempt.")  # fmt: skip
+            rows,
+            "A configuration not kept on the development set is not scored here.")  # fmt: skip
 
 
 def tex(t: Table) -> str:
