@@ -132,8 +132,8 @@ def main() -> int:
             "project's executor; the official evaluator ran on the original dev databases, not "
             "the separate test-suite databases.",
             "- Phase 4's exit check failed: fine-tuning raised wrong reads that ran at every "
-            "size (results/sealed_4.12.md). Consensus lowers them for the 7B, but on average not "
-            "to the level of the untuned 7B with greedy decoding (sections 1 and 2).",
+            "size (section 1). Consensus lowers them for the 7B, but on average not to the level of "
+            "the untuned 7B with greedy decoding (section 2).",
             "- The models never saw value matches, examples or partial schemas in training.",
             "- Reported separately: the GGUF export (results/quant_9.7.md) and BIRD Mini-Dev "
             "(results/bird_9.6.md)."]  # fmt: skip

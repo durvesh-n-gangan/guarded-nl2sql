@@ -11,10 +11,15 @@ verifies both, so an edited, removed or cut-off entry and a torn last line are r
 ``AuditTampered``. This is tamper-evident against edits to part of the log; someone who can
 rewrite both files consistently is out of scope (the log is local and private, not a
 remote attestation). The files are created 0600 and every append is flushed to disk.
+
+A failed write (a full disk) is not tampering: an append that fails part way is taken back,
+and the head is brought level with the verified log before the next append, so the log is
+never more than one entry ahead of its head.
 """
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import fcntl
 import hashlib
@@ -47,6 +52,21 @@ def summary_of(preview: DryRunResult) -> dict[str, Any]:
     return summary
 
 
+def _append(fd: int, data: bytes) -> None:
+    """Append ``data`` and flush it to disk. If that fails, the part written is removed: a
+    torn line left behind would read as tampering. The caller holds the lock."""
+    size = os.fstat(fd).st_size
+    try:
+        left = data
+        while left:
+            left = left[os.write(fd, left) :]
+        os.fsync(fd)
+    except BaseException:  # Ctrl-C part way through would tear the line too
+        with contextlib.suppress(OSError):  # the first error is the one to report
+            os.ftruncate(fd, size)
+        raise
+
+
 def _digest(entry: dict[str, Any]) -> str:
     return hashlib.sha256(json.dumps(entry, sort_keys=True).encode()).hexdigest()
 
@@ -69,6 +89,13 @@ class AuditLog:
             os.fsync(handle.fileno())
         os.replace(tmp, self.head_path)
 
+    def _head_count(self) -> int | None:
+        """The entry count in the head file, or None if there is no head file yet. Only called
+        after ``entries()`` has verified the file."""
+        if not self.head_path.exists():
+            return None
+        return int(json.loads(self.head_path.read_text(encoding="utf-8"))["count"])
+
     def record(
         self,
         *,
@@ -84,18 +111,20 @@ class AuditLog:
         if outcome not in OUTCOMES:
             raise ValueError(f"unknown outcome {outcome!r}")
         fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-        with os.fdopen(fd, "a", encoding="utf-8") as handle:
+        try:
             # The lock spans reading the last hash and appending, so two writers cannot
-            # both chain onto the same entry.
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
-            existing = self.entries()
+            # both chain onto the same entry. Closing the file releases it.
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            existing = self.entries()  # verified: at most one entry ahead of the head
             prev = _digest(existing[-1]) if existing else _GENESIS
+            if self._head_count() != len(existing):
+                self._write_head(len(existing), prev)  # before the append: see the module text
             entry = self._entry(question, candidates, chosen_sql, kind, tier, outcome, diff, detail)
             entry["prev"] = prev
-            handle.write(json.dumps(entry, sort_keys=True) + "\n")
-            handle.flush()
-            os.fsync(handle.fileno())
+            _append(fd, (json.dumps(entry, sort_keys=True) + "\n").encode())
             self._write_head(len(existing) + 1, _digest(entry))
+        finally:
+            os.close(fd)
         return entry
 
     def _entry(
