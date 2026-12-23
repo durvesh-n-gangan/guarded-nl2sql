@@ -1,5 +1,7 @@
 # nl2sql
 
+<a href="https://durvesh-n-gangan.github.io/durvesh-n-gangan/#repo=guarded-nl2sql"><img src="https://durvesh-n-gangan.github.io/durvesh-n-gangan/assets/gitworld/cards/guarded-nl2sql.svg" alt="guarded-nl2sql's building in my GitHub city, with a window for each day of commits" width="420"></a>
+
 Ask a SQLite or MySQL database questions in plain words, on your own Mac, offline. A small
 fine-tuned model (Qwen2.5-Coder-7B with a LoRA adapter, run through MLX) writes the SQL; the
 system decides what may run.
