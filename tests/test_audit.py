@@ -1,6 +1,8 @@
 """Audit log (phase 2 slice 2.6; PLAN.md §4.5 "Audit log")."""
 
+import errno
 import json
+import os
 import stat
 from pathlib import Path
 
@@ -170,3 +172,90 @@ def test_a_deleted_log_with_its_head_left_is_detected(tmp_path: Path) -> None:
     path.unlink()
     with pytest.raises(AuditTampered, match="head file records 3"):
         AuditLog(path).entries()
+
+
+def _ask(log: AuditLog, question: str) -> None:
+    log.record(question=question, candidates=[], chosen_sql=None, kind="read", tier=0,
+               outcome="read")  # fmt: skip
+
+
+def _disk_full(*_: object, **__: object) -> None:
+    raise OSError(errno.ENOSPC, "No space left on device")
+
+
+@pytest.mark.parametrize("before", [0, 3])
+def test_failed_head_writes_are_not_reported_as_tampering(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, before: int
+) -> None:
+    # Two appends whose head write failed left two entries the head did not know, so every
+    # later read and append raised AuditTampered; on a new log one failure was enough.
+    log = AuditLog(tmp_path / "audit.jsonl")
+    for n in range(before):
+        _ask(log, f"q{n}")
+    with monkeypatch.context() as broken:
+        broken.setattr("nl2sql.executor.audit.os.replace", _disk_full)
+        for n in range(3):
+            with pytest.raises(OSError, match="No space"):
+                _ask(log, f"lost{n}")
+    _ask(log, "after")
+    entries = log.entries()
+    assert len(entries) <= before + 2  # never more than one entry ahead of the head
+    assert entries[-1]["question"] == "after"
+    assert [e["question"] for e in entries[:before]] == [f"q{n}" for n in range(before)]
+
+
+def test_a_head_failure_after_the_append_keeps_the_entry_and_the_next_append_repairs_the_head(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "audit.jsonl"
+    log = AuditLog(path)
+    _three(path)
+    with monkeypatch.context() as broken:
+        broken.setattr("nl2sql.executor.audit.os.replace", _disk_full)
+        with pytest.raises(OSError, match="No space"):
+            _ask(log, "q3")
+    assert [e["question"] for e in log.entries()] == ["q0", "q1", "q2", "q3"]
+    _ask(log, "q4")
+    assert json.loads(log.head_path.read_text(encoding="utf-8"))["count"] == 5
+    assert len(log.entries()) == 5
+
+
+@pytest.mark.parametrize("error", [OSError("No space"), KeyboardInterrupt("No space")])
+@pytest.mark.parametrize("before", [0, 3])
+def test_an_append_that_fails_part_way_leaves_no_torn_line(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, before: int, error: BaseException
+) -> None:
+    log = AuditLog(tmp_path / "audit.jsonl")
+    for n in range(before):
+        _ask(log, f"q{n}")
+    real = os.write
+    calls = 0
+
+    def half(fd: int, data: bytes) -> int:
+        nonlocal calls
+        calls += 1
+        if calls > 1:
+            raise error
+        return real(fd, bytes(data)[: len(data) // 2])
+
+    with monkeypatch.context() as broken:
+        broken.setattr("nl2sql.executor.audit.os.write", half)
+        with pytest.raises(type(error), match="No space"):
+            _ask(log, "lost")
+    assert calls > 1
+    assert len(log.entries()) == before
+    _ask(log, "after")
+    assert log.entries()[-1]["question"] == "after"
+
+
+def test_an_append_never_repairs_a_tampered_log(tmp_path: Path) -> None:
+    path = tmp_path / "audit.jsonl"
+    _three(path)
+    lines = path.read_text(encoding="utf-8").splitlines()
+    path.write_text(lines[0] + "\n" + lines[1] + "\n", encoding="utf-8")
+    log = AuditLog(path)
+    head = log.head_path.read_bytes()
+    with pytest.raises(AuditTampered):
+        _ask(log, "after")
+    assert log.head_path.read_bytes() == head
+    assert len(path.read_text(encoding="utf-8").splitlines()) == 2
