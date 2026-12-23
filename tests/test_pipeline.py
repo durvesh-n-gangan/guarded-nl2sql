@@ -190,6 +190,27 @@ def test_a_declined_write_changes_nothing_and_is_audited(shop: Path, tmp_path: P
     assert pipe.audit.entries()[-1]["outcome"] == "declined"
 
 
+@pytest.mark.parametrize(
+    ("kind", "output"),
+    [("clarify", "CLARIFY: Which year do you mean?"), ("refuse", "REFUSE: There is no such data.")],
+)
+def test_a_kept_question_or_refusal_is_audited(
+    shop: Path, tmp_path: Path, kind: str, output: str
+) -> None:
+    # Fact check of 23 Dec: when no candidate read runs, consensus keeps the greedy output; a
+    # question or refusal kept that way was returned without an audit entry.
+    q = "Show last year's refunds"
+    outputs = [output] + ["SQL: SELECT * FROM refunds"] * 4
+    pipe, _ = make(shop, tmp_path, {q: outputs})
+    answer = pipe.ask(q)
+    text = output.split(": ", 1)[1]
+    assert (answer.kind, answer.text) == (kind, text)
+    [entry] = pipe.audit.entries()
+    assert (entry["question"], entry["candidates"]) == (q, outputs)
+    assert (entry["kind"], entry["outcome"], entry["chosen_sql"]) == (kind, "declined", None)
+    assert entry["detail"] == f"by the model: {text}"
+
+
 def test_answers_that_cannot_run_are_refused_with_the_reason(shop: Path, tmp_path: Path) -> None:
     pipe, _ = make(shop, tmp_path, {
         "a": ["SQL: SELECT nope FROM nowhere"] * 5,

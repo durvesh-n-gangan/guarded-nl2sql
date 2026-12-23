@@ -398,18 +398,14 @@ class Pipeline:
     ) -> Answer:
         base: dict[str, Any] = {"pending_keys": pending, "candidates": outputs}
         if d.kind in ("clarify", "refuse"):
-            text = d.output.split(": ", 1)[1]
-            self.audit.record(question=question, candidates=list(outputs), chosen_sql=None,
-                              kind=d.kind, tier=0, outcome="declined",
-                              detail=f"by the model: {text}")  # fmt: skip
-            return Answer(d.kind, text, **base)
+            return self._declined(question, outputs, d.kind, d.output.split(": ", 1)[1], base)
         try:
             action = parse_action(d.output)
         except OutputContractError as exc:
             return self._refused(question, outputs, None, f"the model's answer broke the "
                                  f"output contract: {exc}", base)  # fmt: skip
         if action.kind != "sql":
-            return Answer(action.kind, action.text, **base)
+            return self._declined(question, outputs, action.kind, action.text, base)
         sql = action.text
         if d.kind == "confirm" and sql in previews:
             preview = previews[sql]
@@ -444,6 +440,15 @@ class Pipeline:
                           kind="read", tier=0, outcome="read")  # fmt: skip
         return Answer("answer", sql=sql, columns=result.columns, rows=result.rows,
                       warnings=tuple(warnings), **base)  # fmt: skip
+
+    def _declined(self, question: str, outputs: tuple[str, ...],
+                  kind: Literal["clarify", "refuse"], text: str,
+                  base: dict[str, Any]) -> Answer:  # fmt: skip
+        """A question back or a refusal, by majority or as the kept greedy output."""
+        self.audit.record(question=question, candidates=list(outputs), chosen_sql=None,
+                          kind=kind, tier=0, outcome="declined",
+                          detail=f"by the model: {text}")  # fmt: skip
+        return Answer(kind, text, **base)
 
     def _refused(self, question: str, outputs: tuple[str, ...], sql: str | None, reason: str,
                  base: dict[str, Any]) -> Answer:  # fmt: skip

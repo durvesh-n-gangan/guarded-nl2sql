@@ -11,8 +11,9 @@ system decides what may run.
   reading you meant instead of getting a guess. Every answer shows the SQL that ran, with notes
   when a check doubts it (no rows, a value from your question missing from the query, rows
   counted twice by a join, a tie at a cut-off).
-- **Writes** are never applied on the model's word. They are dry-run (always rolled back), and
-  you approve a sentence built by code from the statement and its exact effect, for example
+- **Writes** are never applied on the model's word. They are dry-run first
+  (rolled back; a MySQL schema change runs on a scratch copy that is then dropped), and you
+  approve a sentence built by code from the statement and its exact effect, for example
   "This will change price from 10 to 12 in 3 rows of products where category = 'tea'."
   Destructive changes need the table name typed, a backup is taken first, the last change can
   be undone, and everything goes to a tamper-evident audit log.
@@ -49,8 +50,9 @@ examples you keep with `:remember`, the audit log and backups live in `~/.nl2sql
 Measured results are in `results/`; the design and the reasons behind it are in `PLAN.md`.
 In short, on Spider dev (1,034 questions, this project's executor):
 835 correct for the fine-tuned 7B with the prompt it was trained on, 839 with read consensus.
-The final numbers on unseen databases come from a sealed test set at the end of the project;
-its items and databases are kept private so it stays unseen.
+On a sealed test set of 200 requests over three unseen databases, scored on MySQL, comparing five
+candidates cut wrong answers from 64 to 43.0 and kept correct ones level (134 to 133.3, mean of
+three runs); see `results/final_report.md`. Its items and databases are kept private.
 
 ## Development
 
