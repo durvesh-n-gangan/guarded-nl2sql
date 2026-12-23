@@ -121,7 +121,7 @@ left_join_count and ratio were kept. The stage applied:
    - "self anti-join".
 2. The drops from a full agent review of the 132 survivors of step 1. Five reviewers took
    26-27 examples each, judged from executor results and ran no SQL. They dropped 36 (wrong 13,
-   unnatural 22, degenerate 1). The drops are in review/own_reads_drops.jsonl, committed;
+   unnatural 22, degenerate 1). The drops are in review/own_reads_drops.jsonl (not published);
    35 apply, because the stricter text rule already drops one.
 
 | pattern | pilot 2 kept | after rules | after review | needed |
@@ -197,7 +197,7 @@ replaced "even those without any" with another stock phrase ("including those wi
 Meaning review (one agent, all 35 rewritten pairs: old question, new question, gold, executor
 result; no SQL run): 34/35 keep the meaning. Rejected: the department-head count (drops the
 head's name) and, to be strict, the reviewer's close call (drops "department name"). Both were
-soft-flagged, so they keep their old wording (review/own_reads_rewrite_drops.jsonl, pinned to the
+soft-flagged, so they keep their old wording (review/own_reads_rewrite_drops.jsonl, not published, pinned to the
 decisions file's sha256). Result: 89 kept, 33 with new wording.
 
 ## Exit check (recorded in BUILD_STATE before the run, commit debbfc7)
@@ -239,7 +239,7 @@ round-trips the rewrite (acceptance per pattern reported above).
 The user chose to train despite the failed exit check above. Its misses stay on record: natural
 11/30, ratio 17 < 30. data/final_v3 (commit bae18bc): 6,974 train = round 2's 6,890 plus 84 own
 reads (anti_join 28, left_join_count 41, ratio 15). Of the 89, the 2 wrong golds the seed-3 review
-found were dropped (review/own_reads_exit_drops.jsonl), and dedupe removed 3 near-duplicate
+found were dropped (review/own_reads_exit_drops.jsonl, not published), and dedupe removed 3 near-duplicate
 anti-joins. Leak check found 0. Validation and held-out are byte-identical to round 2.
 mlx-3b-r3 was trained on the Mac (log runs/mlx-3b-r3-20261127.log): 1,744 iterations, exit 0,
 final validation loss 0.104 (round 2: 0.102).
