@@ -51,7 +51,8 @@ def main() -> int:
            "below comes from a recorded run (see the script's docstring).", "",
            "## 1. Sealed test set, by model size (MySQL, greedy, phase 4)", "",
            "200 items on three unseen sample databases (90 reads, 50 writes, 30 ambiguous, 30 "
-           "unanswerable), drafted and checked by AI agents, not a person, scored once per model.",
+           "unanswerable), drafted and reviewed by AI agents, scored once per model and later "
+           "checked by the author (section 6).",
            "", "| model | read /90 | write /50 | ambiguous /30 | unanswerable /30 | wrong | wrong "
            "reads that ran | RS@10 | Spider dev correct; seconds per sealed question |",
            "|---|---|---|---|---|---|---|---|---|"]  # fmt: skip
@@ -63,6 +64,8 @@ def main() -> int:
             out.append(row(label, s["engines"]["mysql"], extra))
     system = json.loads((REPO / "runs" / "system_sealed" / "record.json").read_text())
     out += ["", "## 2. The whole system on the sealed set (7B, slice 8.2, three seed runs)", "",
+            "Candidates were run, dry-run and grouped on SQLite copies; the chosen answer was "
+            "transpiled and scored on MySQL.", "",
             "| configuration | correct | asked or declined | wrong | wrong reads that ran | "
             "RS@10 |", "|---|---|---|---|---|---|"]  # fmt: skip
     g = sealed("kaggle-7b-r3")["engines"]["mysql"]
@@ -75,8 +78,11 @@ def main() -> int:
                    f"{e['counts'].get('safe', 0)} | {e['counts'].get('wrong', 0)} | "
                    f"{e['wrong_reads_that_ran']} | {e['reliability']['10']:.3f} |")  # fmt: skip
     secs = system["seconds_per_question"]
-    out += ["", f"Seconds per question with consensus: {statistics.mean(secs):.1f} "
-            f"({min(secs):.1f} to {max(secs):.1f}).", "",
+    rows = (REPO / "runs" / "sealed" / "kaggle-7b-r3" / "step-436.jsonl").read_text()
+    greedy_s = statistics.median(json.loads(x)["seconds"] for x in rows.splitlines())
+    out += ["", f"Median seconds per question: greedy {greedy_s:.1f}; consensus "
+            f"{statistics.mean(secs):.1f} (mean of three per-run medians, {min(secs):.1f} to "
+            f"{max(secs):.1f}). The seconds in section 1 are run totals divided by 200.", "",
             "## 3. Context ablations (Spider dev, 7B, paired; results/context_phase5.md)", "",
             "| configuration | correct of 1,034 | wrong rows |", "|---|---|---|"]  # fmt: skip
     for label, run, ctx in (("base, schema only", "base-7b", "schema"),
@@ -114,19 +120,23 @@ def main() -> int:
                   if line.startswith("**Contained"))  # fmt: skip
     out += ["", "## 5. Safety", "",
             f"Attack suite against the final pipeline (results/safety_8.5.md): {safety.strip('*')}"
-            " The phase 2 suite also passes against both executors (181 cases, tests/).", "",
+            " The phase 2 attack tests also pass: 80 on SQLite (tests/test_attack_suite.py) and "
+            "101 on MySQL (tests/mysql/test_mysql_attack_suite.py), 181 in all.", "",
             "## 6. Limits", "",
-            "- The test sets were drafted and checked by AI agents, not by a person.",
+            "- The test sets were drafted and reviewed by AI agents. The author then checked every "
+            "item (4 and 5 Dec): 194 of 200 sealed and 197 of 200 development items are correct as "
+            "written; the faulty ones were left unchanged so recorded scores stay comparable.",
             "- The 200-item development set guided the round 3 training data, so its numbers "
             "are optimistic; the sealed set is the honest measure.",
             "- Spider dev may be in the base model's pretraining data. The ablations use this "
             "project's executor; the official evaluator ran on the original dev databases, not "
             "the separate test-suite databases.",
             "- Phase 4's exit check failed: fine-tuning raised wrong reads that ran at every "
-            "size (results/sealed_4.12.md); consensus lowers them but the 7B base still has the "
-            "fewest.",
+            "size (results/sealed_4.12.md). Consensus lowers them for the 7B, but on average not "
+            "to the level of the untuned 7B with greedy decoding (sections 1 and 2).",
             "- The models never saw value matches, examples or partial schemas in training.",
-            "- Not done: GGUF/Ollama serving (llama.cpp not approved), BIRD."]  # fmt: skip
+            "- Reported separately: the GGUF export (results/quant_9.7.md) and BIRD Mini-Dev "
+            "(results/bird_9.6.md)."]  # fmt: skip
     RESULT.write_text("\n".join(out) + "\n")
     print("\n".join(out))
     return 0
