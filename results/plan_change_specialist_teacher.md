@@ -12,7 +12,7 @@ Asked for by the user, 28 Nov: "write up the PLAN change for the teacher".
   passed every check.
 - Open models released with text-to-SQL papers are trained for exactly this task, from the
   same Qwen2.5-Coder family as our students. Arctic-Text2SQL-R1-7B reports 88.8% on Spider test
-  and 68.9% on BIRD dev (research_notes/NL2SQL problems and solutions/other_sources.md).
+  and 68.9% on BIRD dev (research_notes/NL2SQL problems and solutions/other_sources.md, not published).
 - After round 3 the weakest area left on the development set is still reads: on MySQL,
   mlx-3b-r3 got 8 of the targeted LEFT JOIN count / anti-join / ratio reads right
   (results/targeted_reads_4.8.md).
@@ -57,7 +57,7 @@ reported with that caveat; the sealed set (4.11) decides.
 OmniSQL-7B first: its training data is stated, it is SQLite-only like our training data, and
 its card gives a prompt template. Arctic-Text2SQL-R1-7B second, if OmniSQL fails the check below.
 Either one also restores the reference baseline PLAN §3 wanted. Arctic was dropped on 15 Nov only
-because Ollama's library lacks it (BUILD_STATE.md, approvals row 8); with mlx-lm installed since
+because Ollama's library lacks it (BUILD_STATE.md, not published, approvals row 8); with mlx-lm installed since
 19 Nov that no longer blocks.
 
 Both are 7B, the same size as our Kaggle student, so this is an exception to "a larger model than
